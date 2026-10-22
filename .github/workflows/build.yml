@@ -1,9 +1,11 @@
 name: build
 
-# 手动触发 + 打 tag 触发（git tag v0.1.0 && git push --tags）
+# 手动触发 + push 到 main + 打 tag 触发（git tag v0.1.0 && git push --tags）
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -12,9 +14,9 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -35,7 +37,7 @@ jobs:
         run: npx tauri build --bundles nsis
 
       - name: 上传产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mojian-windows
           path: src-tauri/target/release/bundle/nsis/*.exe
@@ -46,8 +48,8 @@ jobs:
   # macos:
   #   runs-on: macos-latest
   #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: actions/setup-node@v4
+  #     - uses: actions/checkout@v7
+  #     - uses: actions/setup-node@v7
   #       with:
   #         node-version: 22
   #         cache: npm
@@ -57,7 +59,7 @@ jobs:
   #         workspaces: src-tauri
   #     - run: npm ci
   #     - run: npx tauri build --bundles app
-  #     - uses: actions/upload-artifact@v4
+  #     - uses: actions/upload-artifact@v7
   #       with:
   #         name: mojian-macos
   #         path: src-tauri/target/release/bundle/macos/*.app
