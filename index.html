@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>墨笺</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar">
+        <span class="brand">墨笺</span>
+        <span id="filename">未命名.md</span>
+        <span id="dirty" class="dot"></span>
+        <span class="spacer"></span>
+        <button id="btn-open" type="button">打开</button>
+        <button id="btn-folder" type="button">文件夹</button>
+        <button id="btn-save" type="button">保存</button>
+        <button id="btn-theme" type="button" title="切换主题">跟随</button>
+      </header>
+      <div id="body">
+        <aside id="sidebar" hidden></aside>
+        <main id="editor"></main>
+      </div>
+      <footer id="statusbar">
+        <span id="counts"></span>
+        <span class="spacer"></span>
+        <button id="btn-source" type="button" title="切换源码模式（⌘/）">
+          <svg class="ico-code" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5.6 4.2 2.2 8l3.4 3.8M10.4 4.2 13.8 8l-3.4 3.8" />
+          </svg>
+          <svg class="ico-eye" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M1.6 8S4.1 3.9 8 3.9 14.4 8 14.4 8 11.9 12.1 8 12.1 1.6 8 1.6 8Z" />
+            <circle cx="8" cy="8" r="1.9" />
+          </svg>
+          <span id="source-label">源码</span>
+        </button>
+      </footer>
+    </div>
+    <div id="search-overlay" hidden></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
