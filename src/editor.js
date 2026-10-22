@@ -9,7 +9,7 @@ import {
 } from "@codemirror/view"
 import { history, historyKeymap, defaultKeymap } from "@codemirror/commands"
 import { searchKeymap, highlightSelectionMatches, search } from "@codemirror/search"
-import { markdownLivePreview, sourceMode, blockField } from "./markdown.js"
+import { markdownLivePreview, sourceMode, blockField, linkAtPos } from "./markdown.js"
 
 // ---------- 主题（颜色全部走 CSS 变量，方便深浅色切换）----------
 const cmTheme = EditorView.theme({
@@ -238,7 +238,7 @@ const myKeymap = [
   { key: "Mod-0", run: setHeading(0) }
 ]
 
-export function createEditor({ parent, doc, onChange, onImageFile }) {
+export function createEditor({ parent, doc, onChange, onImageFile, onOpenLink }) {
   // 粘贴 / 拖入图片：交给外部保存并插入 Markdown
   function pickImage(event) {
     if (!onImageFile) return false
@@ -257,10 +257,45 @@ export function createEditor({ parent, doc, onChange, onImageFile }) {
     return false
   }
 
-  const view = new EditorView({
-    parent,
-    state: EditorState.create({
-      doc,
+  // macOS 上 Ctrl+点击会先 mousedown(button=2) 再 contextmenu，两个都接就开了两次；
+  // 同一地址 600ms 内只认第一次
+  let lastLinkOpen = { url: "", at: 0 }
+
+  /**
+   * Ctrl / ⌘ + 点击链接 → 交给系统默认浏览器。
+   * 链接文字上带 data-href，点不到（点在隐藏的 []( ) 标记上、或源码模式）就按位置再找一遍。
+   * macOS 上 Ctrl+点击被系统当成右键（button=2 还会弹系统菜单），所以右按钮也认。
+   */
+  function openLinkAt(event, view) {
+    if (!(event.metaKey || event.ctrlKey)) return false
+    if (event.button !== 0 && event.button !== 2) return false
+
+    let url = event.target?.closest?.("[data-href]")?.dataset.href || null
+    if (!url) {
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+      if (pos == null) return false
+      url = linkAtPos(view.state, pos)
+    }
+    if (!url) return false
+
+    const now = Date.now()
+    if (url === lastLinkOpen.url && now - lastLinkOpen.at < 600) {
+      event.preventDefault()
+      event.stopPropagation()
+      return true
+    }
+    lastLinkOpen = { url, at: now }
+
+    // 别让 CodeMirror 顺手把光标挪到点击处，也别弹系统右键菜单
+    event.preventDefault()
+    event.stopPropagation()
+    onOpenLink?.(url)
+    return true
+  }
+
+  const buildState = (text) =>
+    EditorState.create({
+      doc: text,
       extensions: [
         history(),
         drawSelection(),
@@ -309,6 +344,10 @@ export function createEditor({ parent, doc, onChange, onImageFile }) {
         EditorView.domEventHandlers({
           paste: (event) => pickImage(event),
           drop: (event) => pickImage(event),
+          mousedown: (event, view) => openLinkAt(event, view),
+          // Ctrl+点击在 macOS 上等于右键：这里要把系统菜单按住，只在链接上生效，
+          // 别处的右键菜单（复制粘贴那些）照旧
+          contextmenu: (event, view) => openLinkAt(event, view),
           keydown: (event, view) => {
             // 删除线：Alt+Shift+5（和 Typora 一致）。
             // macOS 上按住 Option 会把 event.key 变成别的字符，所以认 event.code。
@@ -328,7 +367,25 @@ export function createEditor({ parent, doc, onChange, onImageFile }) {
         })
       ]
     })
+
+  const view = new EditorView({ parent, state: buildState(doc) })
+
+  // 每个标签页各存一份 EditorState（撤销历史、光标、折叠都跟着各自走），
+  // 切标签页就是 view.setState(tab.state)，不用重新建编辑器
+  view.createState = buildState
+
+  // 按住 Ctrl / ⌘ 时链接变成手型，让人知道能点。
+  // 键盘事件管"按没按"，鼠标移动再兜一次底——否则中间失焦（切窗口、拖动）会把状态弄丢。
+  const setLinkCursor = (on) => view.dom.classList.toggle("is-linknav", on)
+  const syncFromModifiers = (event) => setLinkCursor(event.metaKey || event.ctrlKey)
+  view.dom.addEventListener("mousemove", syncFromModifiers)
+  window.addEventListener("keydown", syncFromModifiers)
+  window.addEventListener("keyup", (event) => {
+    if (event.key === "Meta" || event.key === "Control") setLinkCursor(false)
+    else syncFromModifiers(event)
   })
+  // 切走窗口时按键状态收不到 keyup，得复位
+  window.addEventListener("blur", () => setLinkCursor(false))
 
   return view
 }

@@ -42,6 +42,60 @@ const RE_BOLD = /(\*\*|__)(\S(?:.*?\S)?)\1/g
 const RE_STRIKE = /(~~)(.+?)~~/g
 const RE_ITALIC = /([*_])([^\s*_](?:[^*_]*?[^\s*_])?)\1/g
 const RE_LINK = /(!?)\[([^\]\n]*)\]\(([^)\n]*)\)/g
+// 裸链接：只认带协议的，中文标点当边界，免得把后面一整句都吞进来
+const RE_AUTOLINK = /(?:https?:\/\/|mailto:)[^\s<>"'`（）【】《》「」『』，。；：！？、]+/g
+
+/** 链接尾巴上的标点不算地址：`看 https://a.com。` 里的句号要去掉 */
+function trimUrl(raw) {
+  let url = raw
+  const tail = /[.,;:!?、。，；：！？'"”’)\]}>】》」』]$/
+  while (url.length > 1 && tail.test(url)) {
+    // 配对的右括号留着（维基百科那种 /wiki/Foo_(bar)），不配对的才砍
+    if (url.endsWith(")")) {
+      const left = (url.match(/\(/g) || []).length
+      const right = (url.match(/\)/g) || []).length
+      if (left >= right) break
+    }
+    url = url.slice(0, -1)
+  }
+  return url
+}
+
+// 链接 decoration 按地址缓存：每次重排都 new 一遍会让 CodeMirror 多比一轮
+const linkCache = new Map()
+function linkMark(url) {
+  let deco = linkCache.get(url)
+  if (!deco) {
+    deco = Decoration.mark({
+      class: "md-link",
+      // 按住 Ctrl / ⌘ 点击时靠它拿到地址（见 editor.js 的 mousedown）
+      attributes: { "data-href": url, title: url }
+    })
+    if (linkCache.size > 500) linkCache.clear()
+    linkCache.set(url, deco)
+  }
+  return deco
+}
+
+/** 某个文档位置上的链接地址（源码模式 / 点在隐藏标记上时的兜底） */
+export function linkAtPos(state, pos) {
+  const line = state.doc.lineAt(pos)
+  const off = pos - line.from
+
+  for (const m of line.text.matchAll(RE_LINK)) {
+    if (off < m.index || off > m.index + m[0].length) continue
+    if (m[1]) continue // 图片不算
+    const url = m[3].trim()
+    if (url) return url
+  }
+
+  for (const m of line.text.matchAll(RE_AUTOLINK)) {
+    const url = trimUrl(m[0])
+    if (off >= m.index && off <= m.index + url.length) return url
+  }
+
+  return null
+}
 
 // ---------- 装饰对象（复用，别每次 new）----------
 const LINE = {
@@ -203,11 +257,23 @@ function inline(text, start, end, base, ctx) {
     const bang = m[1].length
     const textStart = s + bang + 1
     const textEnd = textStart + m[2].length
-    ctx.ranges.push(MARK.link.range(textStart, textEnd))
+    const url = m[3].trim()
+    // 图片没有可点的文字，仍用普通样式
+    ctx.ranges.push((bang ? MARK.link : linkMark(url)).range(textStart, textEnd))
     ctx.ranges.push(MARK.url.range(textEnd + 1, e))
     hide(s, textStart)
     hide(textEnd, textEnd + 1)
     hide(textEnd + 1, e)
+    blocked.push([s, e])
+  }
+
+  // 裸链接（https://… / mailto:），排在最后，前面已登记的区间都跳过
+  for (const m of slice.matchAll(RE_AUTOLINK)) {
+    const s = origin + m.index
+    const url = trimUrl(m[0])
+    const e = s + url.length
+    if (e <= s || isBlocked(s, e)) continue
+    ctx.ranges.push(linkMark(url).range(s, e))
     blocked.push([s, e])
   }
 }

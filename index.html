@@ -11,7 +11,6 @@
       <header id="topbar">
         <span class="brand">墨笺</span>
         <span id="filename">未命名.md</span>
-        <span id="dirty" class="dot"></span>
         <span class="spacer"></span>
         <button id="btn-open" type="button">打开</button>
         <button id="btn-folder" type="button">文件夹</button>
@@ -29,6 +28,14 @@
       <div id="body">
         <aside id="sidebar" hidden></aside>
         <main id="editor"></main>
+      </div>
+      <div id="tabbar">
+        <div id="tabs" role="tablist" aria-label="打开的文件"></div>
+        <button id="btn-newtab" type="button" title="新建标签页（⌘T）" aria-label="新建标签页">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 3.6v8.8M3.6 8h8.8" />
+          </svg>
+        </button>
       </div>
       <footer id="statusbar">
         <button id="btn-sidebar" type="button" title="隐藏文件树" aria-pressed="true" hidden>

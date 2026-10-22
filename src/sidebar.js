@@ -36,6 +36,38 @@ export function sortTree(nodes) {
   return list
 }
 
+/** 树里所有文件夹的路径（含嵌套的），用来做"全部折叠" */
+function allDirPaths(nodes, out = []) {
+  for (const node of nodes || []) {
+    if (!node.isDir) continue
+    out.push(node.path)
+    allDirPaths(node.children, out)
+  }
+  return out
+}
+
+/** 某个节点的全部祖先文件夹路径；找不到返回 null */
+function findTrail(nodes, path, trail = []) {
+  for (const node of nodes || []) {
+    if (node.path === path) return trail
+    if (node.isDir) {
+      const found = findTrail(node.children, path, [...trail, node.path])
+      if (found) return found
+    }
+  }
+  return null
+}
+
+const ICON_EXPAND = `<svg viewBox="0 0 16 16" aria-hidden="true">
+  <path d="M6.6 2.6H2.6v4" /><path d="M9.4 2.6h4v4" />
+  <path d="M9.4 13.4h4v-4" /><path d="M6.6 13.4H2.6v-4" />
+</svg>`
+
+const ICON_COLLAPSE = `<svg viewBox="0 0 16 16" aria-hidden="true">
+  <path d="M2.6 6.6h4V2.6" /><path d="M13.4 6.6h-4V2.6" />
+  <path d="M13.4 9.4h-4v4" /><path d="M2.6 9.4h4v4" />
+</svg>`
+
 export function createSidebar({
   mount,
   onOpen,
@@ -55,7 +87,34 @@ export function createSidebar({
     // 面板显隐（关掉文件夹是另一回事：那会清空 root）
     visible: true,
     // 正在等用户输入名字：{ mode: "create", dir, kind, depth } 或 { mode: "rename", path, kind, depth, oldName }
-    pending: null
+    pending: null,
+    // 虚拟化：摊平后的可见行 + 滚动容器 + 撑高的占位层
+    flat: [],
+    pendingEl: null,
+    listEl: null,
+    spaceEl: null
+  }
+
+  // ---------- 展开 / 折叠 ----------
+
+  function expandAll() {
+    state.collapsed.clear()
+    render()
+  }
+
+  function collapseAll() {
+    state.collapsed = new Set(allDirPaths(state.nodes))
+    render()
+  }
+
+  function hasDir() {
+    const walk = (nodes) => {
+      for (const node of nodes || []) {
+        if (node.isDir || walk(node.children)) return true
+      }
+      return false
+    }
+    return walk(state.nodes)
   }
 
   // ---------- 右键菜单 ----------
@@ -244,6 +303,7 @@ export function createSidebar({
       const value = input.value.trim()
       const pending = state.pending
       state.pending = null
+      state.pendingEl = null
       render()
       if (!commit || !value) return
 
@@ -273,61 +333,149 @@ export function createSidebar({
   }
 
   // ---------- 渲染 ----------
+  // 只画视口里的那几十行：几万个文件的文件夹也不会把 DOM 撑爆
 
-  function row(node, depth, fragment) {
-    // 正在重命名这一项：直接用输入框顶掉它
-    if (state.pending?.mode === "rename" && state.pending.path === node.path) {
-      fragment.appendChild(pendingRow(depth, node.name, true))
-    } else {
-      const button = document.createElement("button")
-      button.type = "button"
-      button.className = "sb-row"
-      if (node.isDir) button.classList.add("is-dir")
-      if (!node.isDir && node.path === state.active) button.classList.add("is-active")
-      button.style.paddingLeft = `${10 + depth * 12}px`
-      button.title = node.path
-      // 右键菜单靠这几个值定位目标
-      button.dataset.path = node.path
-      button.dataset.name = node.name
-      button.dataset.isDir = node.isDir ? "1" : "0"
-      button.dataset.dir = node.isDir ? node.path : dirname(node.path)
+  const ROW_H = 26 // 行高写死，虚拟化靠它算偏移；改这里必须同步 style.css 的 .sb-row
+  const OVERSCAN = 8 // 上下各多画几行，滚动时不会看到空白
 
-      const caret = document.createElement("span")
-      caret.className = "sb-caret"
-      if (node.isDir) {
-        caret.textContent = state.collapsed.has(node.path) ? "▸" : "▾"
+  /** 把树摊平成"当前可见的行"；折叠的目录不带孩子 */
+  function flatten(nodes, depth, out) {
+    const pending = state.pending
+    for (const node of nodes || []) {
+      // 正在重命名这一项：用输入框顶掉它
+      if (pending?.mode === "rename" && pending.path === node.path) {
+        out.push({ kind: "rename", depth, node })
+      } else {
+        out.push({ kind: "row", depth, node })
       }
-
-      const label = document.createElement("span")
-      label.className = "sb-label"
-      label.textContent = node.name
-
-      button.append(caret, label)
-
-      button.addEventListener("click", () => {
-        if (node.isDir) {
-          if (state.collapsed.has(node.path)) state.collapsed.delete(node.path)
-          else state.collapsed.add(node.path)
-          render()
-        } else {
-          onOpen?.(node)
+      if (node.isDir && !state.collapsed.has(node.path)) {
+        if (pending?.mode === "create" && pending.dir === node.path) {
+          out.push({ kind: "create", depth: depth + 1, dir: node.path })
         }
-      })
-
-      fragment.appendChild(button)
-    }
-
-    if (node.isDir && !state.collapsed.has(node.path)) {
-      if (state.pending?.mode === "create" && state.pending.dir === node.path) {
-        fragment.appendChild(pendingRow(depth + 1))
+        flatten(node.children, depth + 1, out)
       }
-      for (const child of node.children) row(child, depth + 1, fragment)
     }
+    return out
   }
 
-  function render() {
-    mount.textContent = ""
+  function buildFlat() {
+    const out = []
+    // 在根目录新建：没有父目录行可挂，单独占一行
+    if (state.pending?.mode === "create" && state.pending.dir === state.root) {
+      out.push({ kind: "create", depth: 0, dir: state.root })
+    }
+    flatten(state.nodes, 0, out)
+    state.flat = out
+    return out
+  }
 
+  function rowEl(node, depth) {
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "sb-row"
+    if (node.isDir) button.classList.add("is-dir")
+    if (!node.isDir && node.path === state.active) button.classList.add("is-active")
+    button.style.paddingLeft = `${10 + depth * 12}px`
+    button.title = node.path
+    // 右键菜单靠这几个值定位目标
+    button.dataset.path = node.path
+    button.dataset.name = node.name
+    button.dataset.isDir = node.isDir ? "1" : "0"
+    button.dataset.dir = node.isDir ? node.path : dirname(node.path)
+
+    const caret = document.createElement("span")
+    caret.className = "sb-caret"
+    if (node.isDir) caret.textContent = state.collapsed.has(node.path) ? "▸" : "▾"
+
+    const label = document.createElement("span")
+    label.className = "sb-label"
+    label.textContent = node.name
+
+    button.append(caret, label)
+
+    button.addEventListener("click", () => {
+      if (node.isDir) {
+        if (state.collapsed.has(node.path)) state.collapsed.delete(node.path)
+        else state.collapsed.add(node.path)
+        render()
+      } else {
+        onOpen?.(node)
+      }
+    })
+
+    return button
+  }
+
+  function entryEl(entry, index) {
+    let el
+    if (entry.kind === "row") {
+      el = rowEl(entry.node, entry.depth)
+    } else {
+      // 输入行缓存着复用：滚动重画时若重建，正在打的字会跟着没了
+      if (!state.pendingEl) {
+        state.pendingEl =
+          entry.kind === "rename" ? pendingRow(entry.depth, entry.node.name, true) : pendingRow(entry.depth)
+      }
+      el = state.pendingEl
+    }
+    el.style.top = `${index * ROW_H}px`
+    return el
+  }
+
+  function paint() {
+    const list = state.listEl
+    const space = state.spaceEl
+    if (!list || !space) return
+
+    const total = state.flat.length
+    space.style.height = `${total * ROW_H}px`
+
+    const first = Math.max(0, Math.floor(list.scrollTop / ROW_H) - OVERSCAN)
+    const last = Math.min(
+      total,
+      Math.ceil((list.scrollTop + list.clientHeight) / ROW_H) + OVERSCAN
+    )
+
+    // 正在输入的那行必须留在 DOM 里：滚出视口会触发 blur，等于把用户打的字丢了
+    let lo = first
+    let hi = last
+    if (state.pending) {
+      const at = state.flat.findIndex((entry) => entry.kind !== "row")
+      if (at >= 0) {
+        lo = Math.min(lo, at)
+        hi = Math.max(hi, at + 1)
+      }
+    }
+
+    const frag = document.createDocumentFragment()
+    for (let i = lo; i < hi; i++) frag.appendChild(entryEl(state.flat[i], i))
+    space.textContent = ""
+    space.appendChild(frag)
+  }
+
+  let rafId = 0
+  function schedulePaint() {
+    if (rafId) return
+    rafId = requestAnimationFrame(() => {
+      rafId = 0
+      paint()
+    })
+  }
+
+  // 窗口缩放后可视行数变了，重画一次
+  window.addEventListener("resize", schedulePaint)
+
+  /** 当前文件不在视口里就滚过去 */
+  function revealIndex(index) {
+    const list = state.listEl
+    if (!list || !list.clientHeight) return
+    const top = index * ROW_H
+    if (top >= list.scrollTop && top + ROW_H <= list.scrollTop + list.clientHeight) return
+    list.scrollTop = Math.max(0, top - Math.round(list.clientHeight / 2))
+    paint()
+  }
+
+  function headerEl() {
     const header = document.createElement("div")
     header.className = "sb-header"
 
@@ -336,17 +484,52 @@ export function createSidebar({
     title.textContent = basename(state.root)
     title.title = state.root || ""
 
+    const tools = document.createElement("div")
+    tools.className = "sb-tools"
+
+    // 一个文件夹都没有时，展开/折叠全部没有意义，直接置灰
+    const dirs = hasDir()
+
+    const expand = document.createElement("button")
+    expand.type = "button"
+    expand.className = "sb-icon"
+    expand.innerHTML = ICON_EXPAND
+    expand.title = "全部展开"
+    expand.setAttribute("aria-label", "全部展开")
+    expand.disabled = !dirs
+    expand.addEventListener("click", expandAll)
+
+    const collapse = document.createElement("button")
+    collapse.type = "button"
+    collapse.className = "sb-icon"
+    collapse.innerHTML = ICON_COLLAPSE
+    collapse.title = "全部折叠"
+    collapse.setAttribute("aria-label", "全部折叠")
+    collapse.disabled = !dirs
+    collapse.addEventListener("click", collapseAll)
+
     const close = document.createElement("button")
     close.type = "button"
-    close.className = "sb-close"
+    close.className = "sb-icon sb-close"
     close.textContent = "×"
     close.title = "收起文件夹"
+    close.setAttribute("aria-label", "收起文件夹")
     close.addEventListener("click", () => onClose?.())
 
-    header.append(title, close)
-    mount.appendChild(header)
+    tools.append(expand, collapse, close)
+    header.append(title, tools)
+    return header
+  }
 
-    if (!state.nodes.length && !state.pending) {
+  function render() {
+    const prevScroll = state.listEl?.scrollTop || 0
+    mount.textContent = ""
+    mount.appendChild(headerEl())
+    state.listEl = null
+    state.spaceEl = null
+
+    buildFlat()
+    if (!state.flat.length) {
       const empty = document.createElement("div")
       empty.className = "sb-empty"
       empty.textContent = "这个文件夹里没有 .md 文件，右键可以新建"
@@ -354,12 +537,20 @@ export function createSidebar({
       return
     }
 
-    const list = document.createDocumentFragment()
-    if (state.pending?.mode === "create" && state.pending.depth === 0) {
-      list.appendChild(pendingRow(0))
-    }
-    for (const node of state.nodes) row(node, 0, list)
+    const list = document.createElement("div")
+    list.className = "sb-list"
+    const space = document.createElement("div")
+    space.className = "sb-space"
+    space.style.height = `${state.flat.length * ROW_H}px`
+    list.appendChild(space)
+    list.addEventListener("scroll", schedulePaint)
     mount.appendChild(list)
+
+    state.listEl = list
+    state.spaceEl = space
+    // 容器高度刚定下来才有得滚，所以先还原位置再画
+    list.scrollTop = prevScroll
+    paint()
   }
 
   return {
@@ -367,8 +558,10 @@ export function createSidebar({
       state.root = root
       // 后端只按字节序给个稳定顺序，真正的显示顺序在这里定，浏览器端也一样
       state.nodes = sortTree([...(nodes || [])])
-      state.collapsed.clear()
+      // 默认全部折叠：只露出最外层，深层目录要展开自己点（或按头部的"全部展开"）
+      state.collapsed = new Set(allDirPaths(state.nodes))
       state.pending = null
+      state.pendingEl = null
       mount.hidden = !state.visible
       render()
       onVisibilityChange?.(!!state.root && state.visible)
@@ -377,6 +570,8 @@ export function createSidebar({
     setVisible(visible) {
       state.visible = !!visible
       mount.hidden = !state.visible || !state.root
+      // 隐藏时 clientHeight 是 0，窗口算不出来；显示后必须重画一次
+      if (state.visible) schedulePaint()
       onVisibilityChange?.(!!state.root && state.visible)
       return state.visible
     },
@@ -390,14 +585,25 @@ export function createSidebar({
     },
     setActive(path) {
       state.active = path
-      if (state.root) render()
+      if (!state.root) return
+      // 默认全折叠的情况下，当前文件可能藏在深处：把它上面的目录逐层展开
+      const trail = path ? findTrail(state.nodes, path) : null
+      if (trail) for (const dir of trail) state.collapsed.delete(dir)
+      render()
+      // 展开出来还得滚到看得见的地方，否则还得自己找
+      const at = path ? state.flat.findIndex((e) => e.kind === "row" && e.node.path === path) : -1
+      if (at >= 0) revealIndex(at)
     },
     close() {
       state.root = null
       state.nodes = []
       state.active = null
       state.pending = null
+      state.pendingEl = null
       state.collapsed.clear()
+      state.flat = []
+      state.listEl = null
+      state.spaceEl = null
       closeMenu()
       mount.hidden = true
       mount.textContent = ""

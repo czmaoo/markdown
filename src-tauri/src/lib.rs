@@ -17,6 +17,8 @@ pub struct Node {
     path: String,
     #[serde(rename = "isDir")]
     is_dir: bool,
+    // 文件节点没有孩子，省掉 4 万个空数组（4 万文件能少传 ~400 KB）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     children: Vec<Node>,
 }
 
@@ -129,6 +131,49 @@ fn delete_entry(path: String) -> Result<(), String> {
         return Err("这个东西已经不在了".to_string());
     }
     trash::delete(&target).map_err(|e| format!("移到废纸篓失败: {e}"))
+}
+
+/// 只放行浏览器 / 邮件协议：file:// 之类被点开就危险了
+fn url_allowed(url: &str) -> bool {
+    let u = url.trim().to_lowercase();
+    u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:")
+}
+
+/// 用系统默认浏览器打开链接（Ctrl / ⌘ + 点击超链接）
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let url = url.trim().to_string();
+    if !url_allowed(&url) {
+        return Err("只支持 http / https / mailto 链接".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {e}"))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // 走 FileProtocolHandler 而不是 cmd /c start，省得 URL 里的 & 被 shell 当分隔符
+        std::process::Command::new("rundll32")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {e}"))?;
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {e}"))?;
+    }
+
+    Ok(())
 }
 
 /// 在访达 / 资源管理器里定位到这一项
@@ -245,14 +290,20 @@ fn scan(dir: &Path, depth: usize) -> Vec<Node> {
     dirs
 }
 
-/// 打开文件夹：返回树形结构，供侧边栏渲染
+/// 打开文件夹：返回树形结构，供侧边栏渲染。
+/// 扫描是同步的磁盘活，几万个文件时可能要几百毫秒甚至更久（冷缓存 / 移动硬盘），
+/// 所以丢到后台线程，别把界面卡住。
 #[tauri::command]
-fn list_markdown_tree(root: String) -> Result<Vec<Node>, String> {
-    let path = PathBuf::from(&root);
-    if !path.is_dir() {
-        return Err("这个路径不是一个文件夹".to_string());
-    }
-    Ok(scan(&path, 6))
+async fn list_markdown_tree(root: String) -> Result<Vec<Node>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(&root);
+        if !path.is_dir() {
+            return Err("这个路径不是一个文件夹".to_string());
+        }
+        Ok(scan(&path, 6))
+    })
+    .await
+    .map_err(|e| format!("扫描失败: {e}"))?
 }
 
 /// 命令行里带的文件夹参数，例如 `open -a Mojian.app --args ~/笔记`
@@ -423,11 +474,114 @@ fn search_in_folder(root: String, query: String, limit: Option<usize>) -> Result
     Ok(hits)
 }
 
+/// 原生菜单栏。
+///
+/// 带快捷键的项一旦进了菜单，按键就被 AppKit 先吃掉了，前端收不到 keydown，
+/// 所以这些项统一发一个事件回前端执行 —— 最要紧的是 ⌘W：
+/// 默认菜单里它关的是窗口，现在标签页才是"文档"，⌘W 得关标签页，关窗口让给 ⇧⌘W。
+#[cfg(desktop)]
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    let item = |id: &str, text: &str, accel: Option<&str>| -> tauri::Result<MenuItem<tauri::Wry>> {
+        MenuItem::with_id(app, id, text, true, accel)
+    };
+
+    let app_menu = Submenu::with_items(
+        app,
+        "墨笺",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some("关于墨笺"), None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, Some("服务"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, Some("隐藏墨笺"))?,
+            &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
+            &PredefinedMenuItem::show_all(app, Some("显示全部"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some("退出墨笺"))?,
+        ],
+    )?;
+
+    let file_menu = Submenu::with_items(
+        app,
+        "文件",
+        true,
+        &[
+            &item("new-tab", "新建标签页", Some("CmdOrCtrl+T"))?,
+            &item("open", "打开…", Some("CmdOrCtrl+O"))?,
+            &item("open-folder", "打开文件夹…", Some("CmdOrCtrl+Shift+O"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("save", "保存", Some("CmdOrCtrl+S"))?,
+            &item("save-as", "另存为…", Some("CmdOrCtrl+Shift+S"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("close-tab", "关闭标签页", Some("CmdOrCtrl+W"))?,
+            &item("close-window", "关闭窗口", Some("CmdOrCtrl+Shift+W"))?,
+        ],
+    )?;
+
+    // 这几项必须是预定义项：剪切 / 拷贝 / 粘贴靠它们的 selector 打到 webview 的第一响应者
+    let edit_menu = Submenu::with_items(
+        app,
+        "编辑",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, Some("撤销"))?,
+            &PredefinedMenuItem::redo(app, Some("重做"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, Some("剪切"))?,
+            &PredefinedMenuItem::copy(app, Some("拷贝"))?,
+            &PredefinedMenuItem::paste(app, Some("粘贴"))?,
+            &PredefinedMenuItem::select_all(app, Some("全选"))?,
+        ],
+    )?;
+
+    let view_menu = Submenu::with_items(
+        app,
+        "显示",
+        true,
+        &[&PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?],
+    )?;
+
+    let window_menu = Submenu::with_items(
+        app,
+        "窗口",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some("最小化"))?,
+            &PredefinedMenuItem::maximize(app, Some("缩放"))?,
+        ],
+    )?;
+
+    Menu::with_items(
+        app,
+        &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu],
+    )
+}
+
+/// 菜单项 id -> 前端事件载荷（前端在 main.js 里 switch 这个字符串）
+const MENU_EVENTS: [&str; 7] = [
+    "new-tab",
+    "open",
+    "open-folder",
+    "save",
+    "save-as",
+    "close-tab",
+    "close-window",
+];
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(desktop)]
+            {
+                let menu = build_menu(app.handle())?;
+                app.set_menu(menu)?;
+            }
+
             // 启动时主动抢前台：否则开着台前调度（Stage Manager）的系统
             // 会把没拿到焦点的窗口收成左侧缩略图，看起来就是"窗口不见了"
             use tauri::Manager;
@@ -438,6 +592,13 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_menu_event(|app, event| {
+            use tauri::Emitter;
+            let id = event.id().as_ref();
+            if MENU_EVENTS.contains(&id) {
+                let _ = app.emit("mojian:menu", id.to_string());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             read_text_file,
             write_text_file,
@@ -446,6 +607,7 @@ pub fn run() {
             rename_entry,
             delete_entry,
             reveal_in_os,
+            open_url,
             list_markdown_tree,
             initial_folder,
             search_in_folder,
@@ -607,10 +769,49 @@ mod tests {
         let folder2 = rename_entry(folder, "新文件夹".to_string()).unwrap();
         assert!(folder2.ends_with("新文件夹"), "实际: {folder2}");
 
+
         // 路径不存在时两个命令都该报错（不会真的动废纸篓）
         assert!(rename_entry(format!("{dir}/没有这个"), "x".to_string()).is_err());
         assert!(delete_entry(format!("{dir}/没有这个")).is_err());
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    /// 文件节点不序列化空的 children：几万个文件时能省下几百 KB 的 IPC 载荷
+    #[test]
+    fn file_node_omits_empty_children() {
+        let root = std::env::temp_dir().join("mojian_json_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("子目录")).unwrap();
+        fs::write(root.join("a.md"), "a").unwrap();
+        fs::write(root.join("子目录/b.md"), "b").unwrap();
+
+        let tree = scan(&root, 6);
+        let json = serde_json::to_string(&tree).unwrap();
+
+        assert!(json.contains("\"isDir\":false"), "实际: {json}");
+        assert!(json.contains("\"isDir\":true"), "实际: {json}");
+        // 文件节点没有 children 字段；目录节点有（子目录里还有文件，不会为空）
+        assert!(!json.contains("\"children\":[]"), "实际: {json}");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// 打开链接只放行 http / https / mailto
+    #[test]
+    fn open_url_checks_scheme() {
+        assert!(url_allowed("https://example.com"));
+        assert!(url_allowed("http://example.com/a?b=1&c=2"));
+        assert!(url_allowed("  HTTPS://Example.com "));
+        assert!(url_allowed("mailto:someone@example.com"));
+
+        assert!(!url_allowed("file:///etc/passwd"));
+        assert!(!url_allowed("javascript:alert(1)"));
+        assert!(!url_allowed(""));
+        assert!(!url_allowed("https:/missing-slash"));
+
+        // 命令本身也要拦住（不会真的去打开）
+        assert!(open_url("javascript:alert(1)".to_string()).is_err());
+        assert!(open_url("file:///etc/passwd".to_string()).is_err());
     }
 }

@@ -8,6 +8,7 @@ import { WELCOME } from "./welcome.js"
 
 import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
+import { listen } from "@tauri-apps/api/event"
 import { open as openDialog, save as saveDialog, message as showMessage, confirm as askConfirm } from "@tauri-apps/plugin-dialog"
 import { EditorView } from "@codemirror/view"
 import { closeSearchPanel, searchPanelOpen } from "@codemirror/search"
@@ -15,78 +16,112 @@ import { closeSearchPanel, searchPanelOpen } from "@codemirror/search"
 const $ = (id) => document.getElementById(id)
 const el = {
   filename: $("filename"),
-  dirty: $("dirty"),
+  tabs: $("tabs"),
   counts: $("counts"),
   editor: $("editor"),
   sidebar: $("sidebar")
 }
 
-const DRAFT_KEY = "mojian:draft"
-const FOLDER_KEY = "mojian:folder"
 const SESSION_KEY = "mojian:session"
+const LEGACY_DRAFT_KEY = "mojian:draft"
+const FOLDER_KEY = "mojian:folder"
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
+// 当前活动标签页的镜像：其余代码只管这三个变量，切标签页时统一回写 / 恢复
 let fileName = "未命名.md"
 let currentPath = null
 let dirty = false
+
 let draftTimer = 0
 let sidebar = null
 let currentTree = []
 const fileCache = new Map()
 
-// ---------- 草稿 ----------
+// ---------- 标签页 ----------
 
-function readDraft() {
+const TAB_LIMIT = 24
+const tabs = []
+let activeId = null
+let tabSeq = 0
+
+// ---------- 会话：上次开着哪些标签页 + 没保存的内容 ----------
+
+/**
+ * 会话就是把标签栏原样存下来：{ tabs: [{ path, name, dirty, text }], active, at }。
+ * 已保存的文件只存路径（下次从磁盘读，磁盘才是真相），
+ * 没保存的内容才连正文一起存，避免"重启就丢草稿"。
+ */
+function readSession() {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY)
+    const raw = localStorage.getItem(SESSION_KEY)
     if (!raw) return null
     const data = JSON.parse(raw)
-    if (typeof data.text !== "string") return null
-    return data
+    if (!data || typeof data !== "object") return null
+
+    // 旧版本只有 { path }：直接当成单标签页
+    if (!Array.isArray(data.tabs)) {
+      return typeof data.path === "string"
+        ? { tabs: [{ path: data.path, name: basename(data.path) }], active: 0 }
+        : null
+    }
+    return {
+      tabs: data.tabs.filter((t) => t && typeof t === "object"),
+      active: Number.isFinite(data.active) ? data.active : 0
+    }
   } catch {
     return null
   }
 }
 
-function writeDraft(text) {
+function readLegacyDraft() {
   try {
+    const raw = localStorage.getItem(LEGACY_DRAFT_KEY)
+    if (!raw) return null
+    const data = JSON.parse(raw)
+    if (!data || typeof data.text !== "string" || !data.text) return null
+    return { path: null, name: data.name || "未命名.md", text: data.text, dirty: true }
+  } catch {
+    return null
+  }
+}
+
+/** 把当前所有标签页写进会话（每个标签页的正文从各自的 state 取，不用来回切视图） */
+function saveSession() {
+  try {
+    const list = []
+    let active = 0
+
+    for (const tab of tabs) {
+      const live = tab.id === activeId
+      const text = live ? view.state.doc.toString() : tab.state.doc.toString()
+      const isDirty = live ? dirty : tab.dirty
+      // 又空又没名字的标签页不值得记；欢迎页也一样，下次启动自然会再给一张
+      if (!tab.path && !isDirty && (!text || text === WELCOME)) continue
+      if (live) active = list.length
+      list.push({
+        path: tab.path,
+        name: tab.name,
+        dirty: isDirty,
+        text: isDirty ? text : undefined
+      })
+    }
+
+    if (!list.length) {
+      localStorage.removeItem(SESSION_KEY)
+      return
+    }
     localStorage.setItem(
-      DRAFT_KEY,
-      JSON.stringify({ text, name: fileName, path: currentPath, at: Date.now() })
+      SESSION_KEY,
+      JSON.stringify({ tabs: list.slice(0, TAB_LIMIT), active, at: Date.now() })
     )
   } catch {
     /* 空间满了就算了，不影响编辑 */
   }
 }
 
-// ---------- 会话（上次开着哪个文件）----------
-
-function readSession() {
-  try {
-    const raw = localStorage.getItem(SESSION_KEY)
-    if (!raw) return null
-    const data = JSON.parse(raw)
-    return data && typeof data.path === "string" ? data : null
-  } catch {
-    return null
-  }
-}
-
-function rememberSession(path) {
-  try {
-    if (path) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify({ path, at: Date.now() }))
-    } else {
-      localStorage.removeItem(SESSION_KEY)
-    }
-  } catch {
-    /* 忽略 */
-  }
-}
-
 function scheduleDraft() {
   clearTimeout(draftTimer)
-  draftTimer = setTimeout(() => writeDraft(view.state.doc.toString()), 500)
+  draftTimer = setTimeout(saveSession, 500)
 }
 
 // ---------- 状态 ----------
@@ -95,21 +130,35 @@ function titleOf() {
   return `${dirty ? "• " : ""}${fileName} — 墨笺`
 }
 
+/** 顶栏中间那行字（标签栏挪到底部了，这里留一份当前文件名） */
+function paintFileName() {
+  el.filename.textContent = fileName
+  el.filename.title = currentPath || ""
+}
+
 function setDirty(value) {
   dirty = value
-  el.dirty.classList.toggle("on", dirty)
+  const tab = activeTab()
+  if (tab) tab.dirty = value
   document.title = titleOf()
   if (isTauri) {
     getCurrentWindow().setTitle(titleOf()).catch(() => {})
   }
+  renderTabs()
 }
 
 function setFileName(name, path = currentPath) {
   fileName = name || "未命名.md"
   currentPath = path
-  el.filename.textContent = fileName
-  el.filename.title = path || ""
+  const tab = activeTab()
+  if (tab) {
+    tab.name = fileName
+    tab.path = currentPath
+  }
   document.title = titleOf()
+  paintFileName()
+  renderTabs()
+  sidebar?.setActive(currentPath)
 }
 
 function countOf(text) {
@@ -133,19 +182,276 @@ function cleanBom(text) {
   return text.replace(/^\uFEFF/, "")
 }
 
-/** 把一份文本装进编辑器（打开文件、新建都走这里） */
-function applyDocument(text, name, path = null) {
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-    selection: { anchor: 0 }
+// ---------- 标签页 ----------
+
+function activeTab() {
+  for (const tab of tabs) if (tab.id === activeId) return tab
+  return null
+}
+
+/** 脏标记要问活动标签页的实时状态，后台标签页读自己存的那份 */
+function tabIsDirty(tab) {
+  return tab.id === activeId ? dirty : tab.dirty
+}
+
+function tabText(tab) {
+  return tab.id === activeId ? view.state.doc.toString() : tab.state.doc.toString()
+}
+
+/** 把编辑器现状（state、滚动位置、脏标记）回写进活动标签页 */
+function stashActive() {
+  const tab = activeTab()
+  if (!tab) return
+  tab.state = view.state
+  tab.dirty = dirty
+  tab.scrollTop = view.scrollDOM.scrollTop
+}
+
+/** 这个标签页还是"没用过的空白页"吗（打开新文件时可以顶替它，别堆一堆空标签） */
+function isPristine(tab) {
+  if (!tab || tab.path || tabIsDirty(tab)) return false
+  const text = tabText(tab)
+  return text.length === 0 || text === WELCOME
+}
+
+function makeTab({ text = "", name = "未命名.md", path = null, dirty: isDirty = false }) {
+  return {
+    id: ++tabSeq,
+    name,
+    path,
+    dirty: isDirty,
+    state: view.createState(text),
+    scrollTop: 0
+  }
+}
+
+// 每个标签页的 DOM 缓存：切标签、改名时只更新不重建，
+// 否则鼠标按下 / 抬起之间节点被换掉，关闭按钮就点不动了
+const tabViews = new Map()
+
+function buildTabNode(tab) {
+  const node = document.createElement("div")
+  node.className = "tab"
+  node.setAttribute("role", "tab")
+
+  const name = document.createElement("span")
+  name.className = "tab-name"
+
+  const mark = document.createElement("span")
+  mark.className = "tab-mark"
+  const dot = document.createElement("span")
+  dot.className = "tab-dot"
+
+  const close = document.createElement("button")
+  close.type = "button"
+  close.className = "tab-close"
+  close.title = "关闭标签页"
+  close.setAttribute("aria-label", "关闭标签页")
+  close.textContent = "×"
+  close.addEventListener("click", (event) => {
+    event.stopPropagation()
+    closeTab(tab.id)
   })
-  setFileName(name, path)
-  setDirty(false)
+
+  mark.append(dot, close)
+  node.append(name, mark)
+
+  node.addEventListener("mousedown", (event) => {
+    // 中键关闭，和浏览器一致
+    if (event.button === 1) {
+      event.preventDefault()
+      closeTab(tab.id)
+      return
+    }
+    if (event.button === 0) activateTab(tab.id)
+  })
+
+  return { node, name }
+}
+
+function renderTabs() {
+  const box = el.tabs
+  const seen = new Set()
+  let prev = null
+
+  for (const tab of tabs) {
+    seen.add(tab.id)
+    let view_ = tabViews.get(tab.id)
+    if (!view_) {
+      view_ = buildTabNode(tab)
+      tabViews.set(tab.id, view_)
+    }
+
+    view_.node.classList.toggle("is-active", tab.id === activeId)
+    view_.node.classList.toggle("is-dirty", tabIsDirty(tab))
+    view_.node.title = tab.path || tab.name
+    if (view_.name.textContent !== tab.name) view_.name.textContent = tab.name
+
+    const want = prev ? prev.nextSibling : box.firstChild
+    if (view_.node !== want) box.insertBefore(view_.node, want)
+    prev = view_.node
+  }
+
+  for (const [id, view_] of tabViews) {
+    if (seen.has(id)) continue
+    view_.node.remove()
+    tabViews.delete(id)
+  }
+
+  revealActiveTab()
+}
+
+/** 活动标签页滚进可视范围（标签多了会横向滚） */
+function revealActiveTab() {
+  const box = el.tabs
+  const active = tabViews.get(activeId)
+  if (!active) return
+  const nb = active.node.getBoundingClientRect()
+  const bb = box.getBoundingClientRect()
+  if (nb.left < bb.left) box.scrollLeft -= bb.left - nb.left + 4
+  else if (nb.right > bb.right) box.scrollLeft += nb.right - bb.right + 4
+}
+
+function activateTab(id, { focus = true } = {}) {
+  const tab = tabs.find((t) => t.id === id)
+  if (!tab) return
+  if (tab.id === activeId) {
+    if (focus) view.focus()
+    return
+  }
+
+  stashActive()
+  activeId = tab.id
+  view.setState(tab.state)
+
+  fileName = tab.name
+  currentPath = tab.path
+  dirty = tab.dirty
+  document.title = titleOf()
+  paintFileName()
+  if (isTauri) getCurrentWindow().setTitle(titleOf()).catch(() => {})
+
   updateCounts()
-  writeDraft(text)
-  rememberSession(path)
-  sidebar?.setActive(path)
-  view.focus()
+  sidebar?.setActive(currentPath)
+  renderTabs()
+  saveSession()
+
+  // setState 会把滚动位置清零，等这一帧排完版再还原
+  requestAnimationFrame(() => {
+    if (focus) view.focus()
+    view.scrollDOM.scrollTop = tab.scrollTop
+  })
+}
+
+async function confirmClose(tab) {
+  if (!tabIsDirty(tab)) return true
+  const question = `「${tab.name}」还有未保存的修改，关闭后会丢失。`
+  if (isTauri) {
+    return await askConfirm(question, {
+      title: "墨笺",
+      kind: "warning",
+      okLabel: "关闭",
+      cancelLabel: "取消"
+    }).catch(() => false)
+  }
+  return window.confirm(question)
+}
+
+function detachTab(tab) {
+  const index = tabs.indexOf(tab)
+  if (index < 0) return -1
+  tabs.splice(index, 1)
+  if (tab.id === activeId) activeId = null
+  const cached = tabViews.get(tab.id)
+  if (cached) {
+    cached.node.remove()
+    tabViews.delete(tab.id)
+  }
+  return index
+}
+
+function openBlankTab() {
+  activeId = null
+  const tab = makeTab({ text: "", name: "未命名.md", path: null })
+  tabs.push(tab)
+  activateTab(tab.id)
+  return tab
+}
+
+/** 有没有可用的活动标签页，没有就挑一个（实在没有就开空白页） */
+function ensureActive(prefer = 0) {
+  if (!tabs.length) return openBlankTab()
+  if (activeId && activeTab()) return activeTab()
+  activeId = null
+  const tab = tabs[Math.min(Math.max(prefer, 0), tabs.length - 1)]
+  activateTab(tab.id)
+  return tab
+}
+
+async function closeTab(id) {
+  const tab = tabs.find((t) => t.id === id)
+  if (!tab) return
+
+  if (!(await confirmClose(tab))) return
+
+  // 确认框是异步的，回来时列表可能已经变了，重新取一次
+  const index = tabs.indexOf(tab)
+  if (index < 0) return
+
+  detachTab(tab)
+  // 关的是当前标签页（detachTab 已把 activeId 置空）就补位；关的是后台标签页就原地刷新
+  if (!activeTab()) {
+    ensureActive(index)
+  } else {
+    renderTabs()
+  }
+
+  saveSession()
+  updateCounts()
+  sidebar?.setActive(currentPath)
+}
+
+function cycleTab(step) {
+  if (tabs.length < 2) return
+  const index = tabs.findIndex((t) => t.id === activeId)
+  if (index < 0) return
+  activateTab(tabs[(index + step + tabs.length) % tabs.length].id)
+}
+
+/**
+ * 把一份文本装进标签页（打开文件、新建都走这里）：
+ * 同一个路径已经开着就直接切过去，绝不再开第二个
+ */
+function showDocument(text, name, path = null) {
+  if (path) {
+    const opened = tabs.find((t) => t.path === path)
+    if (opened) {
+      activateTab(opened.id)
+      return opened
+    }
+  }
+
+  const name_ = name || "未命名.md"
+
+  // 空白页（含欢迎页）直接顶替，免得每打开一篇就多留一个空标签
+  const pristine = isPristine(activeTab()) ? activeTab() : null
+  if (pristine) {
+    pristine.state = view.createState(text)
+    pristine.name = name_
+    pristine.path = path
+    pristine.dirty = false
+    pristine.scrollTop = 0
+    activeId = null
+    activateTab(pristine.id)
+    return pristine
+  }
+
+  const tab = makeTab({ text, name: name_, path })
+  // 新标签插在当前标签右边，和浏览器一致
+  const index = tabs.findIndex((t) => t.id === activeId)
+  tabs.splice(index >= 0 ? index + 1 : tabs.length, 0, tab)
+  activateTab(tab.id)
+  return tab
 }
 
 async function reportError(err, title) {
@@ -155,21 +461,6 @@ async function reportError(err, title) {
   } else {
     window.alert(`${title}\n\n${text}`)
   }
-}
-
-/** 切换文档前确认，避免静默丢掉未保存的修改 */
-async function askDiscard() {
-  if (!dirty) return true
-  const question = "当前文档有未保存的修改，切换后会丢失。要继续吗？"
-  if (isTauri) {
-    return await askConfirm(question, {
-      title: "墨笺",
-      kind: "warning",
-      okLabel: "继续",
-      cancelLabel: "取消"
-    }).catch(() => false)
-  }
-  return window.confirm(question)
 }
 
 // ---------- 文件夹 ----------
@@ -258,10 +549,16 @@ function firstFile(nodes) {
   return null
 }
 
-async function openFromTree(node) {  if (!(await askDiscard())) return
+async function openFromTree(node) {
   try {
+    // 已经开着的文件只是切标签页，不用再读盘，更不会丢当前文档
+    const opened = tabs.find((t) => t.path === node.path)
+    if (opened) {
+      activateTab(opened.id)
+      return
+    }
     const text = node.file ? await node.file.text() : await invoke("read_text_file", { path: node.path })
-    applyDocument(cleanBom(text), node.name, node.path)
+    showDocument(cleanBom(text), node.name, node.path)
   } catch (err) {
     await reportError(err, "打开失败")
   }
@@ -285,12 +582,10 @@ async function createEntry({ dir, kind, name }) {
   }
 
   try {
-    // 新建文件会切走当前文档，先确认没保存的修改（取消就干脆不建）
-    if (kind === "file" && !(await askDiscard())) return
-
     const path = await invoke(kind === "dir" ? "create_folder" : "create_file", { dir, name })
     await refreshTree()
-    if (kind === "file") applyDocument("", basename(path), path)
+    // 新建的空文件开在新标签页里，原来的文档还在
+    if (kind === "file") showDocument("", basename(path), path)
   } catch (err) {
     await reportError(err, kind === "dir" ? "新建文件夹失败" : "新建文件失败")
   }
@@ -301,14 +596,28 @@ async function renameEntry({ path, name }) {
   try {
     const newPath = await invoke("rename_entry", { path, name })
 
-    // 改的就是当前打开的文档：标题、会话路径都要跟着走
-    if (currentPath === path) {
-      setFileName(basename(newPath), newPath)
-      rememberSession(newPath)
+    // 改的可能是某个开着的文档，也可能是它所在的文件夹：所有相关标签页都要跟着换路径，
+    // 否则再点一次文件树会在旧路径上开出一个"幽灵标签"
+    for (const tab of tabs) {
+      if (!tab.path) continue
+      if (tab.path === path) {
+        tab.path = newPath
+        tab.name = basename(newPath)
+        if (tab.id === activeId) {
+          fileName = tab.name
+          currentPath = newPath
+          document.title = titleOf()
+          paintFileName()
+        }
+      } else if (tab.path.startsWith(path + "/")) {
+        tab.path = newPath + tab.path.slice(path.length)
+      }
     }
 
     await refreshTree()
-    if (currentPath === newPath) sidebar?.setActive(newPath)
+    renderTabs()
+    sidebar?.setActive(currentPath)
+    saveSession()
   } catch (err) {
     await reportError(err, "重命名失败")
   }
@@ -317,10 +626,11 @@ async function renameEntry({ path, name }) {
 async function deleteEntry(target) {
   if (!isTauri) return
 
-  // 删的可能是当前文档，或当前文档所在的文件夹
-  const inUse =
-    currentPath && (currentPath === target.path || currentPath.startsWith(target.path + "/"))
-  const note = inUse && dirty ? "当前文档还有没保存的修改，也会一起丢掉。" : ""
+  // 删的可能是某个开着的文档，或它所在的文件夹
+  const doomed = tabs.filter(
+    (t) => t.path && (t.path === target.path || t.path.startsWith(target.path + "/"))
+  )
+  const note = doomed.length ? `\n（有 ${doomed.length} 个标签页指向它，会一起关掉）` : ""
 
   const ok = await askConfirm(`要把「${target.name}」移到废纸篓吗？${note}`, {
     title: "墨笺",
@@ -333,8 +643,18 @@ async function deleteEntry(target) {
   try {
     await invoke("delete_entry", { path: target.path })
     await refreshTree()
-    // 别让编辑器继续指着一个已经不存在的文件
-    if (inUse) newDocument()
+
+    // 别让标签页继续指着一个已经不存在的文件
+    let fallback = 0
+    for (const tab of doomed) {
+      const at = detachTab(tab)
+      if (at >= 0) fallback = at
+    }
+    if (doomed.length) {
+      ensureActive(fallback)
+      saveSession()
+      updateCounts()
+    }
   } catch (err) {
     await reportError(err, "删除失败")
   }
@@ -354,15 +674,29 @@ async function revealEntry({ path }) {
 async function openFile() {
   if (isTauri) {
     try {
-      const path = await openDialog({
-        multiple: false,
+      // 一次可以选多个文件，各自开一个标签页
+      const picked = await openDialog({
+        multiple: true,
         directory: false,
         title: "打开 Markdown 文件",
         filters: [{ name: "Markdown", extensions: ["md", "markdown", "txt"] }]
       })
-      if (!path || Array.isArray(path)) return
-      const contents = await invoke("read_text_file", { path })
-      applyDocument(cleanBom(contents), basename(path), path)
+      if (!picked) return
+      const paths = Array.isArray(picked) ? picked : [picked]
+
+      let first = null
+      for (const path of paths) {
+        const opened = tabs.find((t) => t.path === path)
+        if (opened) {
+          first = first || opened
+          continue
+        }
+        const contents = await invoke("read_text_file", { path })
+        const tab = showDocument(cleanBom(contents), basename(path), path)
+        first = first || tab
+      }
+      // 一次开了多个就停在第一个上（后面的都开在它右边）
+      if (first) activateTab(first.id)
     } catch (err) {
       await showMessage(String(err), { title: "打开失败", kind: "error" })
     }
@@ -372,14 +706,15 @@ async function openFile() {
   const input = document.createElement("input")
   input.type = "file"
   input.accept = ".md,.markdown,.txt,text/markdown,text/plain"
+  input.multiple = true
   input.addEventListener("change", () => {
-    const file = input.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      applyDocument(cleanBom(String(reader.result ?? "")), file.name, null)
+    for (const file of [...(input.files || [])]) {
+      const reader = new FileReader()
+      reader.onload = () => {
+        showDocument(cleanBom(String(reader.result ?? "")), file.name, null)
+      }
+      reader.readAsText(file, "utf-8")
     }
-    reader.readAsText(file, "utf-8")
   })
   input.click()
 }
@@ -394,8 +729,7 @@ async function saveFile() {
     try {
       await invoke("write_text_file", { path: currentPath, contents: text })
       setDirty(false)
-      writeDraft(text)
-      rememberSession(currentPath)
+      saveSession()
     } catch (err) {
       await showMessage(String(err), { title: "保存失败", kind: "error" })
     }
@@ -410,7 +744,7 @@ async function saveFile() {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
   setDirty(false)
-  writeDraft(text)
+  saveSession()
 }
 
 async function saveFileAs() {
@@ -429,18 +763,27 @@ async function saveFileAs() {
     })
     if (!path) return
     await invoke("write_text_file", { path, contents: text })
+
+    // 另存成的路径要是已经被别的标签页占着，那个标签页就该让位，
+    // 否则同一份文件会同时挂在两个标签上
+    const other = tabs.find((t) => t.path === path && t.id !== activeId)
+    if (other) detachTab(other)
+
     setFileName(basename(path), path)
     setDirty(false)
-    writeDraft(text)
-    rememberSession(path)
+    saveSession()
   } catch (err) {
     await showMessage(String(err), { title: "保存失败", kind: "error" })
   }
 }
 
 function newDocument() {
-  applyDocument("", "未命名.md", null)
-  setDirty(false)
+  // 当前就是个没用过的空白页的话，别再开一个
+  if (isPristine(activeTab())) {
+    view.focus()
+    return
+  }
+  openBlankTab()
 }
 
 // ---------- 图片 ----------
@@ -543,52 +886,79 @@ async function handleImageFile(file) {
   }
 }
 
+/** Ctrl / ⌘ + 点击超链接：交给系统默认浏览器 */
+async function openLink(url) {
+  if (isTauri) {
+    try {
+      await invoke("open_url", { url })
+    } catch (err) {
+      await reportError(err, "打开链接失败")
+    }
+  } else {
+    window.open(url, "_blank", "noopener")
+  }
+}
+
 // ---------- 启动 ----------
 
-// 上次打开的文件：先读回来再建编辑器，避免"先闪一下欢迎页"
-const session = readSession()
-let boot = { text: WELCOME, name: "未命名.md", path: null, dirty: false }
+/**
+ * 恢复上次的标签栏：先读会话，再把每篇正文准备好，最后一次性建出来。
+ * 读盘失败的（文件被删 / 移动了）安静跳过，别为了一篇打不开的文件挡住启动。
+ */
+async function loadBootTabs() {
+  const docs = []
+  let active = 0
 
-if (isTauri && session?.path) {
-  try {
-    const text = cleanBom(await invoke("read_text_file", { path: session.path }))
-    boot = { text, name: basename(session.path), path: session.path, dirty: false }
-  } catch {
-    // 文件被删了或移动了，就安静地退回草稿 / 欢迎页
-    rememberSession(null)
+  const saved = isTauri ? readSession() : null
+  if (saved) {
+    for (const item of saved.tabs.slice(0, TAB_LIMIT)) {
+      const path = typeof item.path === "string" ? item.path : null
+      let text = ""
+
+      if (path) {
+        try {
+          text = cleanBom(await invoke("read_text_file", { path }))
+        } catch {
+          continue
+        }
+      }
+
+      // 会话里连正文一起存了 = 上次没保存，用存下来的，别让磁盘上的旧内容盖掉它
+      const restored = item.dirty && typeof item.text === "string"
+      if (restored) text = item.text
+
+      docs.push({
+        text,
+        name: path ? basename(path) : item.name || "未命名.md",
+        path,
+        dirty: !!restored
+      })
+    }
+    active = Math.min(Math.max(saved.active | 0, 0), Math.max(docs.length - 1, 0))
   }
+
+  if (!docs.length) {
+    // 第一次启动（或会话坏了）：先看老版本留下的草稿，再不行就给张欢迎页
+    const legacy = isTauri ? readLegacyDraft() : null
+    docs.push(
+      legacy
+        ? { text: legacy.text, name: legacy.name, path: null, dirty: true }
+        : { text: WELCOME, name: "未命名.md", path: null, dirty: false }
+    )
+    active = 0
+  }
+
+  return { docs, active }
 }
 
-// 草稿只覆盖两种情况：同一个文件的未保存修改，或者本来就没有文件
-const draft = readDraft()
-if (draft && typeof draft.text === "string" && draft.text.length > 0) {
-  const sameFile = draft.path && boot.path && draft.path === boot.path
-
-  if (sameFile) {
-    // 和磁盘内容一致就当作已保存，否则标成未保存
-    boot = {
-      text: draft.text,
-      name: boot.name,
-      path: boot.path,
-      dirty: draft.text !== boot.text
-    }
-  } else if (!draft.path && !boot.path) {
-    // 没有归属的草稿 -> 当作未命名文档
-    boot = {
-      text: draft.text,
-      name: draft.name || "未命名.md",
-      path: null,
-      dirty: true
-    }
-  }
-  // 其余情况（草稿属于别的文件 / 旧版本没记路径）：以会话里的文件为准，
-  // 绝不把 A 文件的草稿文本写进 B 文件
-}
+const boot = await loadBootTabs()
+const bootDoc = boot.docs[boot.active] || { text: "", name: "未命名.md", path: null, dirty: false }
 
 const view = createEditor({
   parent: el.editor,
-  doc: boot.text,
+  doc: bootDoc.text,
   onImageFile: handleImageFile,
+  onOpenLink: openLink,
   onChange: () => {
     if (!dirty) setDirty(true)
     scheduleDraft()
@@ -596,11 +966,40 @@ const view = createEditor({
   }
 })
 
-setFileName(boot.name, boot.path)
-setDirty(boot.dirty)
+// 会话里的标签页全部建出来；活动那篇直接复用编辑器里已经装好的 state
+boot.docs.forEach((doc, index) => {
+  if (index === boot.active) {
+    tabs.push({
+      id: ++tabSeq,
+      name: bootDoc.name,
+      path: bootDoc.path,
+      dirty: bootDoc.dirty,
+      state: view.state,
+      scrollTop: 0
+    })
+  } else {
+    tabs.push(makeTab({ text: doc.text, name: doc.name, path: doc.path, dirty: doc.dirty }))
+  }
+})
+
+activeId = tabs[boot.active]?.id ?? null
+fileName = bootDoc.name
+currentPath = bootDoc.path
+dirty = bootDoc.dirty
+document.title = titleOf()
+paintFileName()
+if (isTauri) getCurrentWindow().setTitle(titleOf()).catch(() => {})
+renderTabs()
 updateCounts()
-rememberSession(boot.path)
+saveSession()
 view.focus()
+
+// 老草稿已经搬进新会话了，清掉免得下次又被读一遍
+try {
+  localStorage.removeItem(LEGACY_DRAFT_KEY)
+} catch {
+  /* 忽略 */
+}
 
 sidebar = createSidebar({
   mount: el.sidebar,
@@ -726,20 +1125,27 @@ async function openHit(hit, query) {
   searchUI.close()
 
   if (hit.path !== currentPath) {
-    if (!(await askDiscard())) return
     try {
-      const text = hit.node?.file
-        ? await hit.node.file.text()
-        : await invoke("read_text_file", { path: hit.path })
-      applyDocument(cleanBom(text), hit.name, hit.path)
+      const opened = tabs.find((t) => t.path === hit.path)
+      if (opened) {
+        activateTab(opened.id)
+      } else {
+        const text = hit.node?.file
+          ? await hit.node.file.text()
+          : await invoke("read_text_file", { path: hit.path })
+        showDocument(cleanBom(text), hit.name, hit.path)
+      }
     } catch (err) {
       await reportError(err, "打开失败")
       return
     }
   }
 
-  jumpTo(hit, query)
-  view.focus()
+  // activateTab 里的 setState 会重建视图，跳转要等它完成后再做
+  requestAnimationFrame(() => {
+    jumpTo(hit, query)
+    view.focus()
+  })
 }
 
 const searchUI = createSearch({
@@ -773,8 +1179,8 @@ if (isTauri) {
       if (!folder) return null
       return invoke("list_markdown_tree", { root: folder }).then((nodes) => {
         applyFolder(folder, nodes)
-        // 启动时没有草稿的话，顺手打开第一篇文章，别让编辑区空着
-        if (!draft) {
+        // 当前还是空白页（没恢复出别的文档）就顺手打开第一篇，别让编辑区空着
+        if (isPristine(activeTab())) {
           const first = firstFile(nodes)
           if (first) return openFromTree(first)
         }
@@ -787,6 +1193,7 @@ if (isTauri) {
 $("btn-open").addEventListener("click", openFile)
 $("btn-folder").addEventListener("click", openFolder)
 $("btn-save").addEventListener("click", saveFile)
+$("btn-newtab").addEventListener("click", newDocument)
 
 // ---------- 说明 ----------
 
@@ -864,6 +1271,20 @@ document.addEventListener(
     if (helpUI.isOpen) return
 
     const mod = event.metaKey || event.ctrlKey
+
+    // 切标签页：⌃Tab / ⌃⇧Tab（不占用 ⌘ 组合，和浏览器一致）
+    if (event.ctrlKey && !event.metaKey && event.key === "Tab") {
+      event.preventDefault()
+      cycleTab(event.shiftKey ? -1 : 1)
+      return
+    }
+    // ⌘⇧[ / ⌘⇧] 也切标签页，macOS 上这是老习惯
+    if (mod && event.shiftKey && (event.code === "BracketLeft" || event.code === "BracketRight")) {
+      event.preventDefault()
+      cycleTab(event.code === "BracketLeft" ? -1 : 1)
+      return
+    }
+
     if (!mod) return
     const key = event.key.toLowerCase()
 
@@ -895,6 +1316,13 @@ document.addEventListener(
     } else if (key === "n" && !event.shiftKey) {
       event.preventDefault()
       newDocument()
+    } else if (key === "t" && !event.shiftKey) {
+      event.preventDefault()
+      newDocument()
+    } else if (key === "w" && !event.shiftKey) {
+      // 桌面端这个组合归原生菜单管（见下面的菜单事件），这里只兜底浏览器预览
+      event.preventDefault()
+      if (activeId) closeTab(activeId)
     }
   },
   { capture: true }
@@ -902,19 +1330,35 @@ document.addEventListener(
 
 // ---------- 关闭保护 ----------
 
+function dirtyCount() {
+  let count = 0
+  for (const tab of tabs) if (tabIsDirty(tab)) count++
+  return count
+}
+
+async function confirmQuit() {
+  const count = dirtyCount()
+  if (!count) return true
+  const question =
+    count > 1
+      ? `有 ${count} 个标签页还没保存，关掉就都丢了。`
+      : `「${activeTab()?.name || fileName}」还没保存，关掉就丢了。`
+  return await askConfirm(question, {
+    title: "墨笺",
+    kind: "warning",
+    okLabel: "放弃修改",
+    cancelLabel: "继续编辑"
+  }).catch(() => false)
+}
+
 if (isTauri) {
   // 桌面端：拦住关闭，先问一句；确认后再真正销毁窗口
   getCurrentWindow()
     .onCloseRequested(async (event) => {
-      if (!dirty) return
+      if (!dirtyCount()) return
       event.preventDefault()
-      const discard = await askConfirm("当前文档有未保存的修改，确定关闭吗？", {
-        title: "墨笺",
-        kind: "warning",
-        okLabel: "放弃修改",
-        cancelLabel: "继续编辑"
-      })
-      if (discard) {
+      if (await confirmQuit()) {
+        for (const tab of tabs) tab.dirty = false
         dirty = false
         await getCurrentWindow().destroy()
       }
@@ -922,10 +1366,53 @@ if (isTauri) {
     .catch(() => {})
 } else {
   window.addEventListener("beforeunload", (event) => {
-    if (!dirty) return
+    if (!dirtyCount()) return
     event.preventDefault()
     event.returnValue = ""
   })
+}
+
+// ---------- 原生菜单事件 ----------
+
+// macOS 的菜单栏（⌘W / ⌘T / ⌘S …）由 Rust 侧建，按键被菜单吃掉后走事件回到这里
+if (isTauri) {
+  listen("mojian:menu", async (event) => {
+    switch (event.payload) {
+      case "new-tab":
+        newDocument()
+        break
+      case "open":
+        await openFile()
+        break
+      case "open-folder":
+        await openFolder()
+        break
+      case "save":
+        await saveFile()
+        break
+      case "save-as":
+        await saveFileAs()
+        break
+      case "close-tab":
+        if (activeId) await closeTab(activeId)
+        break
+      case "close-window":
+        if (await confirmQuit()) {
+          for (const tab of tabs) tab.dirty = false
+          dirty = false
+          await getCurrentWindow().destroy()
+        }
+        break
+      case "cycle-next":
+        cycleTab(1)
+        break
+      case "cycle-prev":
+        cycleTab(-1)
+        break
+      default:
+        break
+    }
+  }).catch(() => {})
 }
 
 // 调试用
@@ -936,5 +1423,9 @@ window.__mojian = {
   help: helpUI,
   isTauri,
   source: applySource,
-  path: () => currentPath
+  path: () => currentPath,
+  tabs: () => tabs,
+  active: () => activeId,
+  activate: activateTab,
+  close: closeTab
 }
