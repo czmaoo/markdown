@@ -216,7 +216,20 @@ export function createEditor({ parent, doc, onChange, onImageFile }) {
         }),
         EditorView.domEventHandlers({
           paste: (event) => pickImage(event),
-          drop: (event) => pickImage(event)
+          drop: (event) => pickImage(event),
+          keydown: (event, view) => {
+            // 删除线：Alt+Shift+5（和 Typora 一致）。
+            // macOS 上按住 Option 会把 event.key 变成别的字符，所以认 event.code。
+            if (
+              event.altKey &&
+              event.shiftKey &&
+              (event.code === "Digit5" || event.key === "%" || event.key === "5")
+            ) {
+              event.preventDefault()
+              return wrapSelection("~~")(view)
+            }
+            return false
+          }
         }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) onChange?.(update.state.doc.toString())

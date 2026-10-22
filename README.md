@@ -56,6 +56,9 @@ cross/
 │   ├── main.js             应用逻辑：文件读写、草稿、主题、状态栏
 │   ├── editor.js           CodeMirror 装配 + 编辑命令（加粗、标题、列表续行）
 │   ├── markdown.js         ← 渲染内核，语法规则都在这里
+│   ├── sidebar.js          文件夹树
+│   ├── search.js           全局搜索面板（⌘⇧F）
+│   ├── help.js             说明弹窗：快捷键 / 语法速查 / 使用提示
 │   ├── welcome.js          首次打开的示例文档
 │   └── style.css           纸感配色、深浅色变量、各类 md-* 样式
 ├── src-tauri/

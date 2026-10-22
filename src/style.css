@@ -144,6 +144,21 @@ button:active {
   transform: translateY(0.5px);
 }
 
+#btn-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#btn-help svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+}
+
 /* ---------- 主体：侧边栏 + 编辑区 ---------- */
 
 #body {
@@ -453,6 +468,299 @@ mark {
   color: inherit;
   border-radius: 3px;
   padding: 0 1px;
+}
+
+/* ---------- 说明弹窗 ---------- */
+
+#help-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(24, 22, 20, 0.26);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+#help-overlay[hidden] {
+  display: none;
+}
+
+.help-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  height: min(620px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--divider);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.06);
+  outline: none;
+  animation: help-in 0.16s ease-out;
+}
+
+@keyframes help-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.995);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .help-dialog {
+    animation: none;
+  }
+}
+
+.help-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 47px;
+  padding: 0 10px 0 20px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.help-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--fg);
+}
+
+.help-sub {
+  font-size: 11.5px;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+}
+
+.help-esc {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.help-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.help-close:hover {
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.help-close svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.help-body {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.help-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 12px 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--divider);
+  background: var(--panel);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.help-nav-item {
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.help-nav-item:hover {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.help-nav-item.is-active {
+  background: var(--bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.help-nav-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.help-main {
+  min-height: 0;
+  padding: 22px 26px 32px;
+  overflow-y: auto;
+  outline: none;
+}
+
+.help-lead {
+  margin: 0 0 20px;
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--secondary);
+}
+
+.help-group {
+  margin-bottom: 22px;
+}
+
+.help-group:last-child {
+  margin-bottom: 0;
+}
+
+.help-group-title {
+  margin: 0 0 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  color: var(--faint);
+}
+
+.help-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 5px 0;
+}
+
+.help-row.is-block {
+  display: block;
+  padding: 7px 0;
+}
+
+.help-row-label {
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.help-keys {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.help-or {
+  font-size: 11px;
+  color: var(--faint);
+  padding: 0 1px;
+}
+
+.help-dialog kbd {
+  min-width: 21px;
+  padding: 1px 6px;
+  border: 1px solid var(--divider);
+  border-bottom-width: 1.5px;
+  border-radius: 5px;
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--secondary);
+  text-align: center;
+}
+
+.help-dialog kbd.is-sym {
+  padding: 0 6px 1px;
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.help-code {
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--code-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.help-pre {
+  margin: 6px 0 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--code-fg);
+  overflow-x: auto;
+}
+
+.help-tips {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.help-tips li {
+  position: relative;
+  padding-left: 14px;
+  font-size: 12.5px;
+  line-height: 1.8;
+  color: var(--secondary);
+}
+
+.help-tips li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.78em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.75;
+}
+
+.help-tips b {
+  font-weight: 600;
+  color: var(--fg);
 }
 
 /* ---------- Markdown 渲染 ---------- */
@@ -792,5 +1100,67 @@ mark {
 
   button {
     padding: 5px 10px;
+  }
+}
+
+/* 手机上说明弹窗铺满，导航变成横向标签 */
+
+@media (max-width: 640px) {
+  #help-overlay {
+    padding: 0;
+  }
+
+  .help-dialog {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+  }
+
+  .help-head {
+    height: 52px;
+    padding: 0 8px 0 16px;
+  }
+
+  .help-esc,
+  .help-sub {
+    display: none;
+  }
+
+  .help-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .help-nav {
+    flex-direction: row;
+    gap: 4px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .help-nav-item {
+    padding: 6px 11px;
+    white-space: nowrap;
+  }
+
+  .help-main {
+    padding: 16px 18px 30px;
+  }
+
+  .help-row {
+    gap: 12px;
+  }
+
+  #btn-help {
+    padding: 5px 8px;
+  }
+
+  #btn-help .btn-label {
+    display: none;
   }
 }

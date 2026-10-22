@@ -2,6 +2,7 @@ import "./style.css"
 import { createEditor } from "./editor.js"
 import { createSidebar } from "./sidebar.js"
 import { createSearch } from "./search.js"
+import { createHelp } from "./help.js"
 import { setSourceMode, setImageResolver, tableRangeAt } from "./markdown.js"
 import { WELCOME } from "./welcome.js"
 
@@ -670,6 +671,11 @@ $("btn-open").addEventListener("click", openFile)
 $("btn-folder").addEventListener("click", openFolder)
 $("btn-save").addEventListener("click", saveFile)
 
+// ---------- 说明 ----------
+
+const helpUI = createHelp({ mount: $("help-overlay") })
+$("btn-help").addEventListener("click", () => helpUI.toggle())
+
 // ---------- 主题 ----------
 
 const THEME_KEY = "mojian:theme"
@@ -737,6 +743,9 @@ sourceBtn.addEventListener("click", () => applySource(!sourceOn))
 document.addEventListener(
   "keydown",
   (event) => {
+    // 说明弹窗打开时，别让背后的编辑器继续响应全局快捷键
+    if (helpUI.isOpen) return
+
     const mod = event.metaKey || event.ctrlKey
     if (!mod) return
     const key = event.key.toLowerCase()
@@ -747,6 +756,10 @@ document.addEventListener(
     } else if (key === "s") {
       event.preventDefault()
       event.shiftKey ? saveFileAs() : saveFile()
+    } else if (key === "?" || (key === "/" && event.shiftKey)) {
+      // ⌘?（即 ⇧⌘/）——macOS 上「帮助」的老习惯
+      event.preventDefault()
+      helpUI.open()
     } else if (key === "/") {
       event.preventDefault()
       applySource(!sourceOn)
@@ -790,4 +803,12 @@ if (isTauri) {
 }
 
 // 调试用
-window.__mojian = { view, sidebar, search: searchUI, isTauri, source: applySource, path: () => currentPath }
+window.__mojian = {
+  view,
+  sidebar,
+  search: searchUI,
+  help: helpUI,
+  isTauri,
+  source: applySource,
+  path: () => currentPath
+}
