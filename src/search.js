@@ -26,7 +26,7 @@ function highlight(el, text, query) {
   }
 }
 
-export function createSearch({ mount, runQuery, onOpen }) {
+export function createSearch({ mount, runQuery, onOpen, onClose }) {
   let items = []
   let query = ""
   let active = 0
@@ -191,9 +191,12 @@ export function createSearch({ mount, runQuery, onOpen }) {
       input.focus()
     },
     close() {
+      if (mount.hidden) return
       mount.hidden = true
       items = []
       body.textContent = ""
+      // 焦点回到编辑器，别留在已经隐藏的输入框里
+      onClose?.()
     },
     get isOpen() {
       return !mount.hidden

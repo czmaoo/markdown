@@ -19,6 +19,8 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
+# 删除走系统废纸篓 / 回收站，别直接抹掉用户的笔记
+trash = "5"
 
 [profile.release]
 codegen-units = 1

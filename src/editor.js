@@ -8,7 +8,7 @@ import {
   crosshairCursor
 } from "@codemirror/view"
 import { history, historyKeymap, defaultKeymap } from "@codemirror/commands"
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search"
+import { searchKeymap, highlightSelectionMatches, search } from "@codemirror/search"
 import { markdownLivePreview, sourceMode, blockField } from "./markdown.js"
 
 // ---------- 主题（颜色全部走 CSS 变量，方便深浅色切换）----------
@@ -276,6 +276,8 @@ export function createEditor({ parent, doc, onChange, onImageFile }) {
         ),
         keymap.of(myKeymap),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+        // 查找 / 替换面板放在顶部（默认是底部）
+        search({ top: true }),
         highlightSelectionMatches(),
         cmTheme,
         // 把 CodeMirror 自带查找面板的文案换成中文

@@ -1,6 +1,6 @@
 import "./style.css"
 import { createEditor } from "./editor.js"
-import { createSidebar } from "./sidebar.js"
+import { createSidebar, sortTree } from "./sidebar.js"
 import { createSearch } from "./search.js"
 import { createHelp } from "./help.js"
 import { setSourceMode, setImageResolver, tableRangeAt } from "./markdown.js"
@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { open as openDialog, save as saveDialog, message as showMessage, confirm as askConfirm } from "@tauri-apps/plugin-dialog"
 import { EditorView } from "@codemirror/view"
+import { closeSearchPanel, searchPanelOpen } from "@codemirror/search"
 
 const $ = (id) => document.getElementById(id)
 const el = {
@@ -174,9 +175,12 @@ async function askDiscard() {
 // ---------- 文件夹 ----------
 
 function applyFolder(root, nodes) {
-  currentTree = nodes || []
+  // 排序只在这里做一次，firstFile / 侧边栏 / 浏览器兜底搜索看到的是同一个顺序
+  currentTree = sortTree(nodes || [])
   fileCache.clear()
-  sidebar?.setTree(root, nodes)
+  sidebar?.setTree(root, currentTree)
+  // 主动打开文件夹时总是把面板亮出来，别让人以为没打开
+  setSidebarVisible(true)
   if (isTauri && root) {
     try {
       localStorage.setItem(FOLDER_KEY, root)
@@ -210,15 +214,7 @@ function buildTreeFromFiles(files) {
     node.children.push({ name, path: file.webkitRelativePath, isDir: false, file, children: [] })
   }
 
-  const sortTree = (nodes) => {
-    nodes.sort((a, b) => {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
-      return a.name.localeCompare(b.name, "zh")
-    })
-    for (const n of nodes) if (n.isDir) sortTree(n.children)
-  }
-  sortTree(root.children)
-
+  // 排序交给 applyFolder → sortTree，这里不再自己排一遍
   return root.children
 }
 
@@ -266,6 +262,88 @@ async function openFromTree(node) {  if (!(await askDiscard())) return
   try {
     const text = node.file ? await node.file.text() : await invoke("read_text_file", { path: node.path })
     applyDocument(cleanBom(text), node.name, node.path)
+  } catch (err) {
+    await reportError(err, "打开失败")
+  }
+}
+
+// ---------- 新建文件 / 文件夹 ----------
+
+/** 重新扫描当前文件夹，保留折叠状态 */
+async function refreshTree() {
+  const root = sidebar?.root
+  if (!isTauri || !root) return
+  const nodes = await invoke("list_markdown_tree", { root })
+  currentTree = nodes
+  sidebar.updateTree(nodes)
+}
+
+async function createEntry({ dir, kind, name }) {
+  if (!isTauri) {
+    await reportError("浏览器里没有文件系统权限，新建请用桌面版（npm run desktop）。", "浏览器不支持")
+    return
+  }
+
+  try {
+    // 新建文件会切走当前文档，先确认没保存的修改（取消就干脆不建）
+    if (kind === "file" && !(await askDiscard())) return
+
+    const path = await invoke(kind === "dir" ? "create_folder" : "create_file", { dir, name })
+    await refreshTree()
+    if (kind === "file") applyDocument("", basename(path), path)
+  } catch (err) {
+    await reportError(err, kind === "dir" ? "新建文件夹失败" : "新建文件失败")
+  }
+}
+
+async function renameEntry({ path, name }) {
+  if (!isTauri) return
+  try {
+    const newPath = await invoke("rename_entry", { path, name })
+
+    // 改的就是当前打开的文档：标题、会话路径都要跟着走
+    if (currentPath === path) {
+      setFileName(basename(newPath), newPath)
+      rememberSession(newPath)
+    }
+
+    await refreshTree()
+    if (currentPath === newPath) sidebar?.setActive(newPath)
+  } catch (err) {
+    await reportError(err, "重命名失败")
+  }
+}
+
+async function deleteEntry(target) {
+  if (!isTauri) return
+
+  // 删的可能是当前文档，或当前文档所在的文件夹
+  const inUse =
+    currentPath && (currentPath === target.path || currentPath.startsWith(target.path + "/"))
+  const note = inUse && dirty ? "当前文档还有没保存的修改，也会一起丢掉。" : ""
+
+  const ok = await askConfirm(`要把「${target.name}」移到废纸篓吗？${note}`, {
+    title: "墨笺",
+    kind: "warning",
+    okLabel: "移到废纸篓",
+    cancelLabel: "取消"
+  }).catch(() => false)
+  if (!ok) return
+
+  try {
+    await invoke("delete_entry", { path: target.path })
+    await refreshTree()
+    // 别让编辑器继续指着一个已经不存在的文件
+    if (inUse) newDocument()
+  } catch (err) {
+    await reportError(err, "删除失败")
+  }
+}
+
+async function revealEntry({ path }) {
+  if (!isTauri) return
+  try {
+    await invoke("reveal_in_os", { path })
   } catch (err) {
     await reportError(err, "打开失败")
   }
@@ -527,6 +605,12 @@ view.focus()
 sidebar = createSidebar({
   mount: el.sidebar,
   onOpen: openFromTree,
+  onCreate: createEntry,
+  onRename: renameEntry,
+  onDelete: deleteEntry,
+  onReveal: revealEntry,
+  native: isTauri,
+  onVisibilityChange: () => syncSidebarButton(),
   onClose: () => {
     sidebar?.close()
     currentTree = []
@@ -538,6 +622,38 @@ sidebar = createSidebar({
     }
   }
 })
+
+// ---------- 文件树显隐（状态栏左下角）----------
+
+const SIDEBAR_KEY = "mojian:sidebar"
+const btnSidebar = $("btn-sidebar")
+
+function syncSidebarButton() {
+  const hasFolder = !!sidebar?.root
+  btnSidebar.hidden = !hasFolder
+  if (!hasFolder) return
+
+  const shown = !el.sidebar.hidden
+  btnSidebar.classList.toggle("is-on", shown)
+  btnSidebar.title = shown ? "隐藏文件树" : "显示文件树"
+  btnSidebar.setAttribute("aria-pressed", shown ? "true" : "false")
+}
+
+function setSidebarVisible(visible, remember = true) {
+  sidebar?.setVisible(visible)
+  if (remember) {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, visible ? "0" : "1")
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+// 上次是不是把文件树收起来了
+sidebar.setVisible(localStorage.getItem(SIDEBAR_KEY) !== "1")
+syncSidebarButton()
+btnSidebar.addEventListener("click", () => setSidebarVisible(el.sidebar.hidden))
 
 // ---------- 搜索 ----------
 
@@ -629,7 +745,8 @@ async function openHit(hit, query) {
 const searchUI = createSearch({
   mount: $("search-overlay"),
   runQuery,
-  onOpen: openHit
+  onOpen: openHit,
+  onClose: () => view.focus()
 })
 
 // 上次打开的文件夹，下次启动自动恢复
@@ -752,7 +869,16 @@ document.addEventListener(
 
     if (key === "f" && event.shiftKey) {
       event.preventDefault()
-      searchUI.open()
+      // 已经开着就再按一次关掉
+      searchUI.isOpen ? searchUI.close() : searchUI.open()
+    } else if (key === "f") {
+      // 文件内查找：面板开着就关掉，没开就交给编辑器自己的 keymap 打开
+      if (searchPanelOpen(view.state)) {
+        event.preventDefault()
+        // 必须拦住冒泡，否则 CodeMirror 的 Mod-f 会在同一次按键里又把它打开
+        event.stopPropagation()
+        closeSearchPanel(view)
+      }
     } else if (key === "s") {
       event.preventDefault()
       event.shiftKey ? saveFileAs() : saveFile()

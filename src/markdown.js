@@ -37,7 +37,9 @@ const RE_HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
 // 注意：全部避开后行断言（lookbehind），老版本 iOS WebView 会直接语法报错
 const RE_CODE = /(`+)([^`\n]+?)\1/g
 const RE_BOLD = /(\*\*|__)(\S(?:.*?\S)?)\1/g
-const RE_STRIKE = /(~~)(\S(?:.*?\S)?)~~/g
+// 删除线：GFM 对 ~~ 里的空白很宽容，`~~   文字   ~~` 也要渲染，
+// 所以这里不要求两端非空白（加粗仍按 CommonMark 的规则，空格夹着不算）
+const RE_STRIKE = /(~~)(.+?)~~/g
 const RE_ITALIC = /([*_])([^\s*_](?:[^*_]*?[^\s*_])?)\1/g
 const RE_LINK = /(!?)\[([^\]\n]*)\]\(([^)\n]*)\)/g
 
