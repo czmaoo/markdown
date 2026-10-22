@@ -40,11 +40,101 @@ const cmTheme = EditorView.theme({
 
 // ---------- 编辑命令 ----------
 
+// 行首的引用 / 列表 / 任务框 / 标题：多行加行内标记时要原样留着，
+// 否则 `- 条目` 变成 `~~- 条目~~`，列表语法就废了
+const LINE_PREFIX =
+  /^(\s*(?:(?:#{1,6}[ \t]+)|(?:>[ \t]*)|(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?)|(?:\d{1,9}[.)][ \t]+))*)/
+
+function splitLine(line) {
+  const m = line.match(LINE_PREFIX)
+  const prefix = m ? m[0] : ""
+  return [prefix, line.slice(prefix.length)]
+}
+
+function isMarked(body, marker) {
+  const t = body.trim()
+  return t.length >= marker.length * 2 && t.startsWith(marker) && t.endsWith(marker)
+}
+
+/** 加标记，保留正文两侧的空白 */
+function addMarks(body, marker) {
+  const lead = body.match(/^\s*/)[0]
+  const rest = body.slice(lead.length)
+  const trail = rest.match(/\s*$/)[0]
+  const core = rest.slice(0, rest.length - trail.length)
+  return lead + marker + core + marker + trail
+}
+
+/** 去标记，保留正文两侧的空白 */
+function dropMarks(body, marker) {
+  const lead = body.match(/^\s*/)[0]
+  const rest = body.slice(lead.length)
+  const trail = rest.match(/\s*$/)[0]
+  const core = rest.slice(0, rest.length - trail.length)
+  const ml = marker.length
+  return lead + core.slice(ml, core.length - ml) + trail
+}
+
+/** 空列表项（只有 -、*、1. 之类）不参与加标记 */
+function isMarkerOnly(body) {
+  return /^[-*+]$|^\d{1,9}[.)]$/.test(body.trim())
+}
+
 function wrapSelection(marker) {
   return (view) => {
     const { state } = view
     const tr = state.changeByRange((range) => {
       const text = state.sliceDoc(range.from, range.to)
+
+      // 行内标记不能跨行（标准 Markdown 只认行内），多行选区按行拆开包
+      if (text.includes("\n")) {
+        // 选区正好停在下一行行首时，别把那一行算进来
+        const lastPos =
+          range.to > range.from && state.doc.lineAt(range.to).from === range.to
+            ? range.to - 1
+            : range.to
+        const from = state.doc.lineAt(range.from).from
+        const to = state.doc.lineAt(lastPos).to
+        const block = state.sliceDoc(from, to)
+        const lines = block.split("\n")
+        const parts = lines.map(splitLine)
+
+        const targets = parts.filter(([, body]) => body.trim() && !isMarkerOnly(body))
+        const allMarked = targets.length > 0 && targets.every(([, body]) => isMarked(body, marker))
+        const anyMarked = targets.some(([, body]) => isMarked(body, marker))
+
+        // 整块被一对标记包住（手打的，或早期版本把多行选区包成了一对 ~~...~~）：
+        // 先把外层剥掉，再逐行重包，这样一次按键就能变成合法写法
+        const trimmed = block.trim()
+        const blockMarked =
+          !anyMarked &&
+          trimmed.length >= marker.length * 2 &&
+          trimmed.startsWith(marker) &&
+          trimmed.endsWith(marker)
+
+        let source = block
+        if (blockMarked) {
+          const lead = block.match(/^\s*/)[0]
+          const trail = block.match(/\s*$/)[0]
+          source = lead + trimmed.slice(marker.length, trimmed.length - marker.length) + trail
+        }
+
+        const out = source
+          .split("\n")
+          .map((line) => {
+            const [prefix, body] = splitLine(line)
+            if (!body.trim() || isMarkerOnly(body)) return line
+            if (blockMarked) return prefix + addMarks(body, marker)
+            if (allMarked) return prefix + dropMarks(body, marker)
+            return prefix + (isMarked(body, marker) ? body : addMarks(body, marker))
+          })
+          .join("\n")
+
+        return {
+          changes: { from, to, insert: out },
+          range: EditorSelection.range(from, from + out.length)
+        }
+      }
 
       if (range.empty) {
         return {
