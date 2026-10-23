@@ -120,7 +120,7 @@ export function createSidebar({
   // ---------- 右键菜单 ----------
 
   const menu = document.createElement("div")
-  menu.className = "sb-menu"
+  menu.className = "ctx-menu"
   menu.hidden = true
   menu.setAttribute("role", "menu")
   document.body.appendChild(menu)
@@ -138,7 +138,7 @@ export function createSidebar({
   function menuButton(label, run, className = "") {
     const button = document.createElement("button")
     button.type = "button"
-    button.className = className ? `sb-menu-item ${className}` : "sb-menu-item"
+    button.className = className ? `ctx-menu-item ${className}` : "ctx-menu-item"
     button.textContent = label
     button.addEventListener("click", () => {
       // 先把目标取出来：closeMenu() 会把 menuTarget 清掉
@@ -151,7 +151,7 @@ export function createSidebar({
 
   function separator() {
     const line = document.createElement("div")
-    line.className = "sb-menu-sep"
+    line.className = "ctx-menu-sep"
     return line
   }
 

@@ -476,9 +476,10 @@ fn search_in_folder(root: String, query: String, limit: Option<usize>) -> Result
 
 /// 原生菜单栏。
 ///
-/// 带快捷键的项一旦进了菜单，按键就被 AppKit 先吃掉了，前端收不到 keydown，
-/// 所以这些项统一发一个事件回前端执行 —— 最要紧的是 ⌘W：
-/// 默认菜单里它关的是窗口，现在标签页才是"文档"，⌘W 得关标签页，关窗口让给 ⇧⌘W。
+/// 这套菜单平时是看不见的（见 hide_menu_bar），但它的快捷键永远有效：
+/// macOS 上 ⌘C / ⌘V / ⌘X / ⌘A 必须靠「编辑」菜单的 selector 才能送进 WebView，
+/// 所以菜单不能删，只能藏。⌘W 也在这里改成了「关闭标签页」——
+/// 默认菜单里它关的是整个窗口，而标签页才是"文档"。
 #[cfg(desktop)]
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -500,7 +501,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
             &PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?,
             &PredefinedMenuItem::show_all(app, Some("显示全部"))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, Some("退出墨笺"))?,
+            // 不用预定义的退出项：它自带 ⌘Q 且直接 terminate，绕过前端的"未保存先问一句"
+            &item("close-window", "退出墨笺", None)?,
         ],
     )?;
 
@@ -517,7 +519,6 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
             &item("save-as", "另存为…", Some("CmdOrCtrl+Shift+S"))?,
             &PredefinedMenuItem::separator(app)?,
             &item("close-tab", "关闭标签页", Some("CmdOrCtrl+W"))?,
-            &item("close-window", "关闭窗口", Some("CmdOrCtrl+Shift+W"))?,
         ],
     )?;
 
@@ -561,15 +562,37 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
 }
 
 /// 菜单项 id -> 前端事件载荷（前端在 main.js 里 switch 这个字符串）
-const MENU_EVENTS: [&str; 7] = [
-    "new-tab",
-    "open",
-    "open-folder",
-    "save",
-    "save-as",
-    "close-tab",
-    "close-window",
-];
+const MENU_EVENTS: [&str; 6] = ["new-tab", "open", "open-folder", "save", "save-as", "close-tab"];
+
+/// 把菜单栏藏起来：呈现选项设为「自动隐藏」，
+/// 鼠标移到屏幕最顶端时它才会滑出来（和看视频时一样的效果）。
+/// 菜单本身还在，所以 ⌘C / ⌘V / ⌘Q 这些快捷键照常工作。
+#[cfg(target_os = "macos")]
+fn auto_hide_menu_bar() {
+    use objc2::msg_send;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    // NSApplicationPresentationAutoHideMenuBar = 1 << 2（AppKit 头文件里的定义）
+    const AUTO_HIDE_MENU_BAR: usize = 1 << 2;
+
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    unsafe {
+        let _: () = msg_send![&*app, setPresentationOptions: AUTO_HIDE_MENU_BAR];
+    }
+}
+
+/// 窗口重新拿到焦点后 macOS 可能会把呈现选项还原，前端会在 focus 事件里再调一次
+#[tauri::command]
+fn hide_menu_bar(app: tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(auto_hide_menu_bar);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -590,13 +613,25 @@ pub fn run() {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+            #[cfg(target_os = "macos")]
+            auto_hide_menu_bar();
             Ok(())
+        })
+        // 窗口重新拿到焦点时 macOS 可能重置呈现选项，就在这里再藏一次
+        .on_window_event(|_window, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                auto_hide_menu_bar();
+            }
         })
         .on_menu_event(|app, event| {
             use tauri::Emitter;
             let id = event.id().as_ref();
             if MENU_EVENTS.contains(&id) {
                 let _ = app.emit("mojian:menu", id.to_string());
+            } else if id == "close-window" {
+                // 退出也要走前端的确认（有未保存的修改先问一句）
+                let _ = app.emit("mojian:menu", "close-window".to_string());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -612,7 +647,8 @@ pub fn run() {
             initial_folder,
             search_in_folder,
             save_image,
-            read_binary_base64
+            read_binary_base64,
+            hide_menu_bar
         ])
         .run(tauri::generate_context!())
         .expect("运行 Tauri 应用失败");

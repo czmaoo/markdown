@@ -16,6 +16,7 @@ import { closeSearchPanel, searchPanelOpen } from "@codemirror/search"
 const $ = (id) => document.getElementById(id)
 const el = {
   filename: $("filename"),
+  tabbar: $("tabbar"),
   tabs: $("tabs"),
   counts: $("counts"),
   editor: $("editor"),
@@ -266,7 +267,114 @@ function buildTabNode(tab) {
     if (event.button === 0) activateTab(tab.id)
   })
 
+  // 右键只开菜单，不切换活动标签页（关别人时以被点中的那页为准）
+  node.addEventListener("contextmenu", (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    openTabMenu(event.clientX, event.clientY, tab)
+  })
+
   return { node, name }
+}
+
+// ---------- 标签页右键菜单 ----------
+
+const tabMenu = document.createElement("div")
+tabMenu.className = "ctx-menu"
+tabMenu.hidden = true
+tabMenu.setAttribute("role", "menu")
+document.body.appendChild(tabMenu)
+
+// 右键点中的那个标签页；菜单里的动作都以它为准
+let tabMenuTarget = null
+
+function tabMenuItem(label, run, disabled = false) {
+  const button = document.createElement("button")
+  button.type = "button"
+  button.className = "ctx-menu-item"
+  button.textContent = label
+  button.disabled = disabled
+  if (!disabled) {
+    button.addEventListener("click", () => {
+      // 先把目标取出来：closeTabMenu() 会把 tabMenuTarget 清掉
+      const target = tabMenuTarget
+      closeTabMenu()
+      run(target)
+    })
+  }
+  return button
+}
+
+function tabMenuLine() {
+  const line = document.createElement("div")
+  line.className = "ctx-menu-sep"
+  return line
+}
+
+function openTabMenu(x, y, tab) {
+  const index = tabs.indexOf(tab)
+  if (index < 0) return
+
+  tabMenuTarget = tab
+  tabMenu.textContent = ""
+  tabMenu.append(
+    tabMenuItem("关闭标签", (t) => closeTab(t.id)),
+    tabMenuLine(),
+    tabMenuItem(
+      "关闭其他标签",
+      (t) => closeTabs(tabs.filter((other) => other.id !== t.id), t),
+      tabs.length < 2
+    ),
+    tabMenuItem(
+      "关闭左侧标签",
+      (t) => {
+        const at = tabs.indexOf(t)
+        closeTabs(at > 0 ? tabs.slice(0, at) : [], t)
+      },
+      index === 0
+    ),
+    tabMenuItem(
+      "关闭右侧标签",
+      (t) => {
+        const at = tabs.indexOf(t)
+        closeTabs(at >= 0 ? tabs.slice(at + 1) : [], t)
+      },
+      index === tabs.length - 1
+    )
+  )
+
+  tabMenu.hidden = false
+  tabMenu.style.left = "0px"
+  tabMenu.style.top = "0px"
+
+  // 标签栏在底部，菜单一律往上翻：贴着鼠标，但不盖住正在操作的那排标签
+  const box = tabMenu.getBoundingClientRect()
+  const barTop = el.tabbar ? el.tabbar.getBoundingClientRect().top : window.innerHeight
+  const left = Math.max(8, Math.min(x, window.innerWidth - box.width - 8))
+  const top = Math.max(8, Math.min(y - box.height - 6, barTop - box.height - 6))
+  tabMenu.style.left = `${left}px`
+  tabMenu.style.top = `${top}px`
+
+  document.addEventListener("mousedown", onTabMenuDown, true)
+  document.addEventListener("keydown", onTabMenuKey, true)
+  window.addEventListener("blur", closeTabMenu)
+}
+
+function closeTabMenu() {
+  if (tabMenu.hidden) return
+  tabMenu.hidden = true
+  tabMenuTarget = null
+  document.removeEventListener("mousedown", onTabMenuDown, true)
+  document.removeEventListener("keydown", onTabMenuKey, true)
+  window.removeEventListener("blur", closeTabMenu)
+}
+
+function onTabMenuDown(event) {
+  if (!tabMenu.contains(event.target)) closeTabMenu()
+}
+
+function onTabMenuKey(event) {
+  if (event.key === "Escape") closeTabMenu()
 }
 
 function renderTabs() {
@@ -343,9 +451,14 @@ function activateTab(id, { focus = true } = {}) {
   })
 }
 
-async function confirmClose(tab) {
-  if (!tabIsDirty(tab)) return true
-  const question = `「${tab.name}」还有未保存的修改，关闭后会丢失。`
+/** 关闭前的确认：多个脏标签页合成一句话，别一个个弹 */
+async function confirmCloseMany(list) {
+  const dirtyTabs = list.filter((tab) => tabIsDirty(tab))
+  if (!dirtyTabs.length) return true
+  const question =
+    dirtyTabs.length === 1
+      ? `「${dirtyTabs[0].name}」还有未保存的修改，关闭后会丢失。`
+      : `有 ${dirtyTabs.length} 个标签页还没保存，关闭后会丢失。`
   if (isTauri) {
     return await askConfirm(question, {
       title: "墨笺",
@@ -392,7 +505,7 @@ async function closeTab(id) {
   const tab = tabs.find((t) => t.id === id)
   if (!tab) return
 
-  if (!(await confirmClose(tab))) return
+  if (!(await confirmCloseMany([tab]))) return
 
   // 确认框是异步的，回来时列表可能已经变了，重新取一次
   const index = tabs.indexOf(tab)
@@ -402,6 +515,36 @@ async function closeTab(id) {
   // 关的是当前标签页（detachTab 已把 activeId 置空）就补位；关的是后台标签页就原地刷新
   if (!activeTab()) {
     ensureActive(index)
+  } else {
+    renderTabs()
+  }
+
+  saveSession()
+  updateCounts()
+  sidebar?.setActive(currentPath)
+}
+
+/**
+ * 一次关掉一批标签页（右键菜单用）：脏页只问一次，
+ * 关完让 fallback（右键点中的那页）或邻近的一页接位。
+ */
+async function closeTabs(victims, fallback = null) {
+  if (!victims.length) return
+  if (!(await confirmCloseMany(victims))) return
+
+  // 确认框是异步的，回来时列表可能已经变了，重新对一遍
+  const doomed = victims.filter((tab) => tabs.includes(tab))
+  if (!doomed.length) return
+
+  const at = tabs.findIndex((tab) => doomed.includes(tab))
+  const lostActive = doomed.some((tab) => tab.id === activeId)
+
+  for (const tab of doomed) detachTab(tab)
+
+  if (lostActive) {
+    // 被点中的那页通常要留着：它接位最符合直觉
+    if (fallback && tabs.includes(fallback)) activateTab(fallback.id)
+    else ensureActive(at)
   } else {
     renderTabs()
   }
@@ -1320,9 +1463,11 @@ document.addEventListener(
       event.preventDefault()
       newDocument()
     } else if (key === "w" && !event.shiftKey) {
-      // 桌面端这个组合归原生菜单管（见下面的菜单事件），这里只兜底浏览器预览
       event.preventDefault()
       if (activeId) closeTab(activeId)
+    } else if (key === "q" && !event.shiftKey) {
+      event.preventDefault()
+      quitApp()
     }
   },
   { capture: true }
@@ -1374,7 +1519,8 @@ if (isTauri) {
 
 // ---------- 原生菜单事件 ----------
 
-// macOS 的菜单栏（⌘W / ⌘T / ⌘S …）由 Rust 侧建，按键被菜单吃掉后走事件回到这里
+// 菜单栏平时是自动隐藏的（Rust 侧 auto_hide_menu_bar），但菜单还在：
+// ⌘C / ⌘V / ⌘X / ⌘A 靠它的 selector 才能进 WebView；⌘W 等被菜单吃掉的键走事件回到这里
 if (isTauri) {
   listen("mojian:menu", async (event) => {
     switch (event.payload) {
@@ -1397,22 +1543,34 @@ if (isTauri) {
         if (activeId) await closeTab(activeId)
         break
       case "close-window":
-        if (await confirmQuit()) {
-          for (const tab of tabs) tab.dirty = false
-          dirty = false
-          await getCurrentWindow().destroy()
-        }
-        break
-      case "cycle-next":
-        cycleTab(1)
-        break
-      case "cycle-prev":
-        cycleTab(-1)
+        await quitApp()
         break
       default:
         break
     }
   }).catch(() => {})
+
+  // macOS 切回应用时可能重置呈现选项，焦点回来就再藏一次
+  getCurrentWindow()
+    .onFocusChanged(({ payload: focused }) => {
+      if (focused) invoke("hide_menu_bar").catch(() => {})
+    })
+    .catch(() => {})
+}
+
+// ---------- 退出 ----------
+
+// ⌘Q 现在归前端管：菜单里的「退出墨笺」不带快捷键，也是走这里先确认再关
+async function quitApp() {
+  if (isTauri) {
+    if (await confirmQuit()) {
+      for (const tab of tabs) tab.dirty = false
+      dirty = false
+      await getCurrentWindow().destroy()
+    }
+  } else {
+    window.close()
+  }
 }
 
 // 调试用

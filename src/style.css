@@ -72,8 +72,12 @@ body {
 
 #app {
   display: grid;
+  /* 列宽必须写成 minmax(0, 1fr)：写 auto 或者留空的话，grid item 的
+     自动最小尺寸会被内容顶开，标签栏一多就把整个窗口拉宽、正文开始横向滚动 */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto auto;
   height: 100dvh;
+  overflow: hidden;
 }
 
 /* ---------- 顶栏 ---------- */
@@ -108,6 +112,9 @@ body {
 /* ---------- 标签页（窗口底部，编辑区下面）---------- */
 
 #tabbar {
+  /* 同上：别让标签的总宽度反过来决定窗口宽度 */
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -130,8 +137,23 @@ body {
   scrollbar-width: none;
 }
 
+/* 标签多到溢出时才滚：滚动条做得很细，平时几乎看不见，
+   移上去才知道还能往右拉 */
 #tabs::-webkit-scrollbar {
-  display: none;
+  height: 4px;
+}
+
+#tabs::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#tabs::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 2px;
+}
+
+#tabs:hover::-webkit-scrollbar-thumb {
+  background: var(--faint);
 }
 
 .tab {
@@ -301,6 +323,8 @@ button:active {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   min-height: 0;
+  /* 同理：别让文件树或编辑区的内容把这一行顶宽 */
+  min-width: 0;
   position: relative;
 }
 
@@ -460,9 +484,9 @@ button:active {
   line-height: 1.7;
 }
 
-/* 右键菜单 */
+/* 右键菜单：文件树和标签栏共用同一套 */
 
-.sb-menu {
+.ctx-menu {
   position: fixed;
   z-index: 90;
   min-width: 152px;
@@ -475,11 +499,11 @@ button:active {
   -webkit-user-select: none;
 }
 
-.sb-menu[hidden] {
+.ctx-menu[hidden] {
   display: none;
 }
 
-.sb-menu-item {
+.ctx-menu-item {
   display: block;
   width: 100%;
   padding: 7px 10px;
@@ -493,21 +517,26 @@ button:active {
   cursor: pointer;
 }
 
-.sb-menu-item:hover {
+.ctx-menu-item:hover:not(:disabled) {
   background: var(--panel);
 }
 
-.sb-menu-sep {
+.ctx-menu-item:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.ctx-menu-sep {
   height: 1px;
   margin: 4px 8px;
   background: var(--divider);
 }
 
-.sb-menu-item.is-danger {
+.ctx-menu-item.is-danger {
   color: var(--accent);
 }
 
-.sb-menu-item.is-danger:hover {
+.ctx-menu-item.is-danger:hover:not(:disabled) {
   background: rgba(190, 84, 58, 0.08);
 }
 

@@ -22,6 +22,11 @@ base64 = "0.22"
 # 删除走系统废纸篓 / 回收站，别直接抹掉用户的笔记
 trash = "5"
 
+# 只为 NSApplication 的呈现选项（自动隐藏菜单栏），跟随 tauri 用的版本，不额外拉编译
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "std"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

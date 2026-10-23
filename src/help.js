@@ -23,7 +23,8 @@ const KEY_GROUPS = [
       ["新建标签页（备用键）", "Mod+T"],
       ["打开文件", "Mod+O"],
       ["保存", "Mod+S"],
-      ["另存为", "Mod+Shift+S"]
+      ["另存为", "Mod+Shift+S"],
+      ["退出", "Mod+Q"]
     ]
   },
   {
