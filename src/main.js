@@ -1,6 +1,8 @@
 import "./style.css"
 import { createEditor } from "./editor.js"
 import { createSidebar, sortTree } from "./sidebar.js"
+import { createGitPanel } from "./git.js"
+import { createWorkspaceMenu } from "./workspaces.js"
 import { createSearch } from "./search.js"
 import { createHelp } from "./help.js"
 import { setSourceMode, setImageResolver, tableRangeAt } from "./markdown.js"
@@ -25,7 +27,9 @@ const el = {
 
 const SESSION_KEY = "mojian:session"
 const LEGACY_DRAFT_KEY = "mojian:draft"
-const FOLDER_KEY = "mojian:folder"
+// 老版本只记一个文件夹，留着做一次性迁移
+const LEGACY_FOLDER_KEY = "mojian:folder"
+const WORKSPACE_KEY = "mojian:workspaces"
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
 // 当前活动标签页的镜像：其余代码只管这三个变量，切标签页时统一回写 / 恢复
@@ -35,8 +39,22 @@ let dirty = false
 
 let draftTimer = 0
 let sidebar = null
+let gitPanel = null
+let workspaceMenu = null
 let currentTree = []
 const fileCache = new Map()
+
+// 工作区：一个文件夹一套笔记 + 一个 git 仓库 + 一份标签页会话
+let workspaces = [] // [{ path }]
+let activeWorkspace = null // 文件夹路径；null = 没打开工作区
+
+// 必须在读会话之前定下来：会话是按工作区分开存的
+{
+  const stored = readWorkspaceStore()
+  workspaces = stored.list
+  activeWorkspace = stored.active
+  saveWorkspaceStore() // 把老版本迁移的结果一并落盘
+}
 
 // ---------- 标签页 ----------
 
@@ -47,14 +65,19 @@ let tabSeq = 0
 
 // ---------- 会话：上次开着哪些标签页 + 没保存的内容 ----------
 
+/** 每个工作区各存一份会话，切回去还是原来那几个标签页 */
+function sessionKeyFor(path = activeWorkspace) {
+  return path ? `${SESSION_KEY}:${encodeURIComponent(path)}` : SESSION_KEY
+}
+
 /**
  * 会话就是把标签栏原样存下来：{ tabs: [{ path, name, dirty, text }], active, at }。
  * 已保存的文件只存路径（下次从磁盘读，磁盘才是真相），
  * 没保存的内容才连正文一起存，避免"重启就丢草稿"。
  */
-function readSession() {
+function readSession(key = sessionKeyFor()) {
   try {
-    const raw = localStorage.getItem(SESSION_KEY)
+    const raw = localStorage.getItem(key)
     if (!raw) return null
     const data = JSON.parse(raw)
     if (!data || typeof data !== "object") return null
@@ -108,16 +131,89 @@ function saveSession() {
     }
 
     if (!list.length) {
-      localStorage.removeItem(SESSION_KEY)
+      localStorage.removeItem(sessionKeyFor())
       return
     }
     localStorage.setItem(
-      SESSION_KEY,
+      sessionKeyFor(),
       JSON.stringify({ tabs: list.slice(0, TAB_LIMIT), active, at: Date.now() })
     )
   } catch {
     /* 空间满了就算了，不影响编辑 */
   }
+}
+
+// ---------- 工作区 ----------
+
+/**
+ * 工作区列表存 localStorage：{ list: [{ path }], active }。
+ * 只存路径，名字从 basename 现算——文件夹改名了也不会对不上。
+ */
+function readWorkspaceStore() {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_KEY)
+    if (raw) {
+      const data = JSON.parse(raw)
+      const list = Array.isArray(data?.list) ? data.list : []
+      return {
+        list: list.filter((item) => item && typeof item.path === "string" && item.path),
+        active: typeof data?.active === "string" && data.active ? data.active : null
+      }
+    }
+  } catch {
+    /* 存坏了就当没有，下面还有迁移兜底 */
+  }
+
+  // 老版本只记了一个文件夹，把它搬成一个工作区，顺便把会话也接过去
+  try {
+    const legacy = localStorage.getItem(LEGACY_FOLDER_KEY)
+    if (legacy) {
+      const old = localStorage.getItem(SESSION_KEY)
+      const next = sessionKeyFor(legacy)
+      if (old && !localStorage.getItem(next)) localStorage.setItem(next, old)
+      localStorage.removeItem(LEGACY_FOLDER_KEY)
+      return { list: [{ path: legacy }], active: legacy }
+    }
+  } catch {
+    /* 忽略 */
+  }
+
+  return { list: [], active: null }
+}
+
+function saveWorkspaceStore() {
+  try {
+    localStorage.setItem(
+      WORKSPACE_KEY,
+      JSON.stringify({ list: workspaces, active: activeWorkspace })
+    )
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 顶栏那个按钮上显示的名字 */
+function paintWorkspaceName() {
+  const target = $("workspace-name")
+  if (!target) return
+  target.textContent = activeWorkspace ? basename(activeWorkspace) : "工作区"
+
+  const btn = $("btn-workspace")
+  if (!btn) return
+  btn.classList.toggle("is-empty", !activeWorkspace)
+  btn.title = activeWorkspace ? `当前工作区：${activeWorkspace}` : "切换工作区"
+}
+
+function workspaceModels() {
+  return workspaces.map((item) => ({
+    path: item.path,
+    name: basename(item.path),
+    active: item.path === activeWorkspace
+  }))
+}
+
+function openWorkspaceMenu(anchorEl) {
+  workspaceMenu?.toggle(workspaceModels(), anchorEl)
 }
 
 function scheduleDraft() {
@@ -606,7 +702,7 @@ async function reportError(err, title) {
   }
 }
 
-// ---------- 文件夹 ----------
+// ---------- 文件夹 / 工作区 ----------
 
 function applyFolder(root, nodes) {
   // 排序只在这里做一次，firstFile / 侧边栏 / 浏览器兜底搜索看到的是同一个顺序
@@ -615,14 +711,125 @@ function applyFolder(root, nodes) {
   sidebar?.setTree(root, currentTree)
   // 主动打开文件夹时总是把面板亮出来，别让人以为没打开
   setSidebarVisible(true)
-  if (isTauri && root) {
+  if (currentPath) sidebar?.setActive(currentPath)
+  gitPanel?.touch()
+}
+
+/**
+ * 整批换掉标签栏（切工作区用）。
+ * 旧标签的 DOM 不在这里删——renderTabs() 会把没见过的缓存节点清掉。
+ * tabSeq 也不能归零，否则新标签会撞上旧 id，复用错节点。
+ */
+function replaceAllTabs(docs, activeIndex) {
+  tabs.length = 0
+  activeId = null
+
+  const list = docs?.length ? docs : [{ text: WELCOME, name: "未命名.md", path: null, dirty: false }]
+  for (const doc of list) {
+    tabs.push(makeTab({ text: doc.text, name: doc.name, path: doc.path, dirty: doc.dirty }))
+  }
+
+  const index = Math.min(Math.max(activeIndex | 0, 0), tabs.length - 1)
+  const tab = tabs[index]
+
+  activeId = tab.id
+  view.setState(tab.state)
+  fileName = tab.name
+  currentPath = tab.path
+  dirty = tab.dirty
+  document.title = titleOf()
+  paintFileName()
+  if (isTauri) getCurrentWindow().setTitle(titleOf()).catch(() => {})
+
+  renderTabs()
+  updateCounts()
+  sidebar?.setActive(currentPath)
+  view.focus()
+}
+
+/**
+ * 切到另一个工作区：存旧会话 → 换活动区 → 读新目录 → 换回它的标签页。
+ * 没保存的内容留在旧工作区的会话里，切回去还在，所以不用弹确认框。
+ */
+async function switchWorkspace(path, { openFirst = true } = {}) {
+  path = path || null
+  if (path === activeWorkspace && sidebar?.root === path) {
+    workspaceMenu?.close()
+    return
+  }
+
+  // 1. 把当前标签栏写进旧工作区的会话
+  stashActive()
+  saveSession()
+
+  // 2. 换活动区（新目录顺手记进列表）
+  const previous = activeWorkspace
+  activeWorkspace = path
+  if (path && !workspaces.some((item) => item.path === path)) {
+    workspaces = [...workspaces, { path }]
+  }
+  saveWorkspaceStore()
+  paintWorkspaceName()
+
+  // 3. 关掉工作区
+  if (!path) {
+    currentTree = []
+    fileCache.clear()
+    sidebar?.close()
+    replaceAllTabs([{ text: WELCOME, name: "未命名.md", path: null, dirty: false }], 0)
+    gitPanel?.touch()
+    return
+  }
+
+  // 4. 读目录；读不出来就退回上一个工作区，别把界面留在半截状态
+  let nodes = []
+  if (isTauri) {
     try {
-      localStorage.setItem(FOLDER_KEY, root)
-    } catch {
-      /* 忽略 */
+      nodes = await invoke("list_markdown_tree", { root: path })
+    } catch (err) {
+      await reportError(err, "打开工作区失败")
+      activeWorkspace = previous
+      saveWorkspaceStore()
+      paintWorkspaceName()
+      return
     }
   }
+
+  // 5. 切标签页：有会话就用会话，没有就打开这个目录里的第一篇
+  const saved = isTauri ? readSession(sessionKeyFor(path)) : null
+  const restored = saved ? await docsFromSession(saved) : null
+
+  if (restored?.docs.length) {
+    replaceAllTabs(restored.docs, restored.active)
+  } else {
+    const tree = sortTree(nodes || [])
+    const first = openFirst === false ? null : firstFile(tree)
+    replaceAllTabs(
+      [{ text: first ? "" : WELCOME, name: first ? first.name : "未命名.md", path: null, dirty: false }],
+      0
+    )
+    applyFolder(path, tree)
+    if (first) await openFromTree(first)
+    saveSession()
+    return
+  }
+
+  // 6. 侧边栏跟上
+  applyFolder(path, sortTree(nodes || []))
   if (currentPath) sidebar?.setActive(currentPath)
+  saveSession()
+}
+
+/** 从列表里移除一个工作区（只删记录，文件夹和里面的文件一根汗毛都不动） */
+async function removeWorkspace(path) {
+  workspaces = workspaces.filter((item) => item.path !== path)
+  if (activeWorkspace === path) {
+    saveWorkspaceStore()
+    await switchWorkspace(null)
+  }
+  saveWorkspaceStore()
+  workspaceMenu?.refresh(workspaceModels())
+  paintWorkspaceName()
 }
 
 /** 浏览器端：把 webkitdirectory 拿到的 FileList 拼成树 */
@@ -658,13 +865,12 @@ async function openFolder() {
       const root = await openDialog({
         directory: true,
         multiple: false,
-        title: "打开文件夹"
+        title: "打开工作区（选一个文件夹）"
       })
       if (!root || Array.isArray(root)) return
-      const nodes = await invoke("list_markdown_tree", { root })
-      applyFolder(root, nodes)
+      await switchWorkspace(root)
     } catch (err) {
-      await reportError(err, "打开文件夹失败")
+      await reportError(err, "打开工作区失败")
     }
     return
   }
@@ -716,6 +922,7 @@ async function refreshTree() {
   const nodes = await invoke("list_markdown_tree", { root })
   currentTree = nodes
   sidebar.updateTree(nodes)
+  gitPanel?.touch()
 }
 
 async function createEntry({ dir, kind, name }) {
@@ -873,6 +1080,7 @@ async function saveFile() {
       await invoke("write_text_file", { path: currentPath, contents: text })
       setDirty(false)
       saveSession()
+      gitPanel?.touch()
     } catch (err) {
       await showMessage(String(err), { title: "保存失败", kind: "error" })
     }
@@ -915,9 +1123,69 @@ async function saveFileAs() {
     setFileName(basename(path), path)
     setDirty(false)
     saveSession()
+    gitPanel?.touch()
   } catch (err) {
     await showMessage(String(err), { title: "保存失败", kind: "error" })
   }
+}
+
+/**
+ * 同步前把所有脏标签页写回磁盘。
+ * 不做这一步的话，提交上去的是磁盘上的旧内容，用户会以为改动丢在远端了。
+ * 没保存过路径的新文档跳过——它们本来就不在文件夹里。
+ */
+async function saveAllDirty() {
+  if (!isTauri) return 0
+  let failed = 0
+
+  for (const tab of tabs) {
+    if (!tab.path || !tabIsDirty(tab)) continue
+    const text = tabText(tab)
+    try {
+      await invoke("write_text_file", { path: tab.path, contents: text })
+      tab.dirty = false
+      if (tab.id === activeId) setDirty(false)
+    } catch {
+      failed += 1
+    }
+  }
+
+  saveSession()
+  renderTabs()
+  return failed
+}
+
+/**
+ * 拉取之后磁盘上的内容可能变了。
+ * 只重读"没有本地改动"的标签页：脏的那些一旦覆盖就是真丢东西，
+ * 留给用户自己决定（面板里会显示它们还没提交）。
+ */
+async function reloadCleanTabs() {
+  if (!isTauri) return
+
+  for (const tab of tabs) {
+    if (!tab.path || tabIsDirty(tab)) continue
+
+    let text
+    try {
+      text = cleanBom(await invoke("read_text_file", { path: tab.path }))
+    } catch {
+      continue // 文件被删了 / 改不了，保持原样
+    }
+
+    const shown = tabText(tab)
+    if (text === shown) continue
+
+    const change = { changes: { from: 0, to: shown.length, insert: text } }
+    if (tab.id === activeId) {
+      view.dispatch(change)
+    } else {
+      tab.state = tab.state.update(change).state
+    }
+  }
+
+  updateCounts()
+  saveSession()
 }
 
 function newDocument() {
@@ -1045,53 +1313,62 @@ async function openLink(url) {
 // ---------- 启动 ----------
 
 /**
+ * 把一份会话还原成"待建的标签页"：读盘、跳过读不到的、恢复没保存的草稿。
+ * 启动和切换工作区都走这里。
+ */
+async function docsFromSession(saved) {
+  const docs = []
+  let active = 0
+
+  for (const item of saved.tabs.slice(0, TAB_LIMIT)) {
+    const path = typeof item.path === "string" ? item.path : null
+    let text = ""
+
+    if (path) {
+      try {
+        text = cleanBom(await invoke("read_text_file", { path }))
+      } catch {
+        continue
+      }
+    }
+
+    // 会话里连正文一起存了 = 上次没保存，用存下来的，别让磁盘上的旧内容盖掉它
+    const restored = item.dirty && typeof item.text === "string"
+    if (restored) text = item.text
+
+    docs.push({
+      text,
+      name: path ? basename(path) : item.name || "未命名.md",
+      path,
+      dirty: !!restored
+    })
+  }
+
+  active = Math.min(Math.max(saved.active | 0, 0), Math.max(docs.length - 1, 0))
+  return { docs, active }
+}
+
+/**
  * 恢复上次的标签栏：先读会话，再把每篇正文准备好，最后一次性建出来。
  * 读盘失败的（文件被删 / 移动了）安静跳过，别为了一篇打不开的文件挡住启动。
  */
 async function loadBootTabs() {
-  const docs = []
-  let active = 0
-
   const saved = isTauri ? readSession() : null
   if (saved) {
-    for (const item of saved.tabs.slice(0, TAB_LIMIT)) {
-      const path = typeof item.path === "string" ? item.path : null
-      let text = ""
-
-      if (path) {
-        try {
-          text = cleanBom(await invoke("read_text_file", { path }))
-        } catch {
-          continue
-        }
-      }
-
-      // 会话里连正文一起存了 = 上次没保存，用存下来的，别让磁盘上的旧内容盖掉它
-      const restored = item.dirty && typeof item.text === "string"
-      if (restored) text = item.text
-
-      docs.push({
-        text,
-        name: path ? basename(path) : item.name || "未命名.md",
-        path,
-        dirty: !!restored
-      })
-    }
-    active = Math.min(Math.max(saved.active | 0, 0), Math.max(docs.length - 1, 0))
+    const restored = await docsFromSession(saved)
+    if (restored.docs.length) return restored
   }
 
-  if (!docs.length) {
-    // 第一次启动（或会话坏了）：先看老版本留下的草稿，再不行就给张欢迎页
-    const legacy = isTauri ? readLegacyDraft() : null
-    docs.push(
+  // 第一次启动（或会话坏了）：先看老版本留下的草稿，再不行就给张欢迎页
+  const legacy = isTauri ? readLegacyDraft() : null
+  return {
+    docs: [
       legacy
         ? { text: legacy.text, name: legacy.name, path: null, dirty: true }
         : { text: WELCOME, name: "未命名.md", path: null, dirty: false }
-    )
-    active = 0
+    ],
+    active: 0
   }
-
-  return { docs, active }
 }
 
 const boot = await loadBootTabs()
@@ -1153,17 +1430,56 @@ sidebar = createSidebar({
   onReveal: revealEntry,
   native: isTauri,
   onVisibilityChange: () => syncSidebarButton(),
+  // 标题就是工作区入口，点一下换一个区
+  onTitleClick: (anchorEl) => openWorkspaceMenu(anchorEl),
   onClose: () => {
-    sidebar?.close()
-    currentTree = []
-    fileCache.clear()
+    // 只是收起，工作区还留在列表里，随时能切回来
+    switchWorkspace(null)
+  }
+})
+
+// 同步面板：状态栏右下角那个按钮
+gitPanel = createGitPanel({
+  mount: document.body,
+  button: $("btn-git"),
+  getRoot: () => sidebar?.root || null,
+  // 先存盘再同步，否则提交的是旧内容
+  beforeSync: saveAllDirty,
+  // 拉下来可能有新文件和新正文，文件树和标签页都要跟着走
+  onChange: async () => {
     try {
-      localStorage.removeItem(FOLDER_KEY)
+      await refreshTree()
     } catch {
-      /* 忽略 */
+      /* 拉取后扫描失败不影响同步结果 */
+    }
+    await reloadCleanTabs()
+  },
+  // 新电脑上克隆完直接把那个文件夹打开
+  onCloned: async (path) => {
+    try {
+      const nodes = await invoke("list_markdown_tree", { root: path })
+      applyFolder(path, nodes)
+      if (isPristine(activeTab())) {
+        const first = firstFile(nodes)
+        if (first) await openFromTree(first)
+      }
+    } catch (err) {
+      await reportError(err, "打开克隆下来的文件夹失败")
     }
   }
 })
+
+// ---------- 工作区切换菜单 ----------
+
+workspaceMenu = createWorkspaceMenu({
+  mount: document.body,
+  anchor: $("btn-workspace"),
+  onPick: (path) => switchWorkspace(path),
+  onOpen: () => openFolder(),
+  onRemove: (path) => removeWorkspace(path)
+})
+
+$("btn-workspace").addEventListener("click", () => openWorkspaceMenu($("btn-workspace")))
 
 // ---------- 文件树显隐（状态栏左下角）----------
 
@@ -1298,43 +1614,40 @@ const searchUI = createSearch({
   onClose: () => view.focus()
 })
 
-// 上次打开的文件夹，下次启动自动恢复
+// ---------- 工作区：恢复上次那个 ----------
+
+paintWorkspaceName()
+
 if (isTauri) {
-  const saved = localStorage.getItem(FOLDER_KEY)
-  if (saved) {
-    invoke("list_markdown_tree", { root: saved })
+  if (activeWorkspace) {
+    invoke("list_markdown_tree", { root: activeWorkspace })
       .then((nodes) => {
-        sidebar?.setTree(saved, nodes)
+        sidebar?.setTree(activeWorkspace, nodes)
         if (currentPath) sidebar?.setActive(currentPath)
+        gitPanel?.touch()
       })
-      .catch(() => {
-        try {
-          localStorage.removeItem(FOLDER_KEY)
-        } catch {
-          /* 忽略 */
-        }
+      .catch(async () => {
+        // 文件夹被移走 / 硬盘没挂上：告诉用户一声，别让界面停在空树上
+        await reportError(
+          `工作区「${basename(activeWorkspace)}」的文件夹打不开了：\n${activeWorkspace}\n\n可能是移动了、改名了，或者外接硬盘没插。已经从列表里移除。`,
+          "工作区打不开"
+        )
+        workspaces = workspaces.filter((item) => item.path !== activeWorkspace)
+        await switchWorkspace(null)
       })
   }
 
   // 命令行带了文件夹参数就优先用它：open -a Mojian.app --args ~/笔记
+  // 注意不能放进上面的 if：第一次打开（还没有工作区）时也得认这个参数
   invoke("initial_folder")
-    .then((folder) => {
-      if (!folder) return null
-      return invoke("list_markdown_tree", { root: folder }).then((nodes) => {
-        applyFolder(folder, nodes)
-        // 当前还是空白页（没恢复出别的文档）就顺手打开第一篇，别让编辑区空着
-        if (isPristine(activeTab())) {
-          const first = firstFile(nodes)
-          if (first) return openFromTree(first)
-        }
-        return null
-      })
+    .then(async (folder) => {
+      if (!folder || folder === activeWorkspace) return
+      await switchWorkspace(folder)
     })
     .catch(() => {})
 }
 
 $("btn-open").addEventListener("click", openFile)
-$("btn-folder").addEventListener("click", openFolder)
 $("btn-save").addEventListener("click", saveFile)
 $("btn-newtab").addEventListener("click", newDocument)
 
@@ -1454,8 +1767,9 @@ document.addEventListener(
       event.preventDefault()
       applySource(!sourceOn)
     } else if (key === "o") {
+      // Windows 上没有原生菜单，⇧⌘O 得在这里接住，不然只有「打开文件」
       event.preventDefault()
-      openFile()
+      event.shiftKey ? openFolder() : openFile()
     } else if (key === "n" && !event.shiftKey) {
       event.preventDefault()
       newDocument()
@@ -1553,7 +1867,10 @@ if (isTauri) {
   // macOS 切回应用时可能重置呈现选项，焦点回来就再藏一次
   getCurrentWindow()
     .onFocusChanged(({ payload: focused }) => {
-      if (focused) invoke("hide_menu_bar").catch(() => {})
+      if (!focused) return
+      invoke("hide_menu_bar").catch(() => {})
+      // 切回来时顺手刷新一下同步状态：可能刚在终端推过、或者另一台电脑推过
+      gitPanel?.touch()
     })
     .catch(() => {})
 }
@@ -1587,3 +1904,7 @@ window.__mojian = {
   activate: activateTab,
   close: closeTab
 }
+
+
+
+

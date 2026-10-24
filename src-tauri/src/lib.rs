@@ -1,3 +1,7 @@
+mod api;
+mod git;
+mod sync;
+
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -474,13 +478,16 @@ fn search_in_folder(root: String, query: String, limit: Option<usize>) -> Result
     Ok(hits)
 }
 
-/// 原生菜单栏。
+/// 原生菜单栏——**只给 macOS 用**。
 ///
-/// 这套菜单平时是看不见的（见 hide_menu_bar），但它的快捷键永远有效：
 /// macOS 上 ⌘C / ⌘V / ⌘X / ⌘A 必须靠「编辑」菜单的 selector 才能送进 WebView，
-/// 所以菜单不能删，只能藏。⌘W 也在这里改成了「关闭标签页」——
+/// 菜单不能删，只能藏（见 auto_hide_menu_bar）。⌘W 也在这里改成了「关闭标签页」——
 /// 默认菜单里它关的是整个窗口，而标签页才是"文档"。
-#[cfg(desktop)]
+///
+/// Windows / Linux 上不需要它：窗口顶上会多出一条「文件 编辑 显示 窗口」，
+/// 而剪贴板、撤销这些 WebView2 / WebKitGTK 自己就能处理，快捷键前端也全接住了，
+/// 所以那两个平台干脆不建菜单（见 run() 里的 setup）。
+#[cfg(target_os = "macos")]
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
@@ -513,7 +520,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         &[
             &item("new-tab", "新建标签页", Some("CmdOrCtrl+T"))?,
             &item("open", "打开…", Some("CmdOrCtrl+O"))?,
-            &item("open-folder", "打开文件夹…", Some("CmdOrCtrl+Shift+O"))?,
+            &item("open-folder", "打开工作区…", Some("CmdOrCtrl+Shift+O"))?,
             &PredefinedMenuItem::separator(app)?,
             &item("save", "保存", Some("CmdOrCtrl+S"))?,
             &item("save-as", "另存为…", Some("CmdOrCtrl+Shift+S"))?,
@@ -599,7 +606,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            #[cfg(desktop)]
+            // 菜单只在 macOS 上挂：那边它是屏幕顶端的全局菜单，平时自动隐藏；
+            // Windows / Linux 上它会变成窗口里的一条实体菜单栏，白占一行高度，
+            // 而功能在工具栏里都有了，所以那两个平台不设菜单，让内容顶到标题栏下面。
+            #[cfg(target_os = "macos")]
             {
                 let menu = build_menu(app.handle())?;
                 app.set_menu(menu)?;
@@ -648,7 +658,22 @@ pub fn run() {
             search_in_folder,
             save_image,
             read_binary_base64,
-            hide_menu_bar
+            hide_menu_bar,
+            git::git_status,
+            git::git_init,
+            git::git_sync,
+            git::git_clone,
+            sync::sync_status,
+            sync::sync_login_start,
+            sync::sync_login_wait,
+            sync::sync_oauth_setup,
+            sync::sync_login_token,
+            sync::sync_logout,
+            sync::sync_repos,
+            sync::sync_bind,
+            sync::sync_create_repo,
+            sync::sync_push,
+            sync::sync_pull
         ])
         .run(tauri::generate_context!())
         .expect("运行 Tauri 应用失败");

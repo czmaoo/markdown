@@ -22,6 +22,13 @@ base64 = "0.22"
 # 删除走系统废纸篓 / 回收站，别直接抹掉用户的笔记
 trash = "5"
 
+# 账号同步：直接调 GitHub / Gitee 的 HTTP API，不需要本机装 git。
+# 选 ureq 不选 reqwest：阻塞式、没有 tokio 依赖，正好塞进 spawn_blocking；
+# 选 native-tls 不选 rustls：macOS 走 Security.framework、Windows 走 SChannel，
+# 打包体积不涨（rustls + ring 要多 1.5 MB 左右）。
+ureq = { version = "2", features = ["json", "native-tls"] }
+sha2 = "0.10"
+
 # 只为 NSApplication 的呈现选项（自动隐藏菜单栏），跟随 tauri 用的版本，不额外拉编译
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

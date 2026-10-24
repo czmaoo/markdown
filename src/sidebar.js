@@ -72,6 +72,7 @@ export function createSidebar({
   mount,
   onOpen,
   onClose,
+  onTitleClick,
   onCreate,
   onRename,
   onDelete,
@@ -479,10 +480,23 @@ export function createSidebar({
     const header = document.createElement("div")
     header.className = "sb-header"
 
-    const title = document.createElement("span")
+    // 标题本身就是工作区切换入口，省一个按钮的位置
+    const title = document.createElement("button")
+    title.type = "button"
     title.className = "sb-title"
-    title.textContent = basename(state.root)
-    title.title = state.root || ""
+    title.title = "切换工作区"
+
+    const nameEl = document.createElement("span")
+    nameEl.className = "sb-title-name"
+    nameEl.textContent = basename(state.root)
+
+    const caret = document.createElement("span")
+    caret.className = "sb-title-caret"
+    caret.innerHTML =
+      '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 6.4 8 9.2l2.8-2.8"/></svg>'
+
+    title.append(nameEl, caret)
+    title.addEventListener("click", () => onTitleClick?.(title))
 
     const tools = document.createElement("div")
     tools.className = "sb-tools"

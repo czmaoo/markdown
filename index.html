@@ -13,7 +13,12 @@
         <span id="filename">未命名.md</span>
         <span class="spacer"></span>
         <button id="btn-open" type="button">打开</button>
-        <button id="btn-folder" type="button">文件夹</button>
+        <button id="btn-workspace" type="button" title="切换工作区" aria-haspopup="menu" aria-expanded="false">
+          <span id="workspace-name">工作区</span>
+          <svg class="ws-caret" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5.2 6.4 8 9.2l2.8-2.8" />
+          </svg>
+        </button>
         <button id="btn-save" type="button">保存</button>
         <button id="btn-theme" type="button" title="切换主题">跟随</button>
         <button id="btn-help" type="button" title="说明与快捷键">
@@ -46,6 +51,7 @@
         </button>
         <span id="counts"></span>
         <span class="spacer"></span>
+        <button id="btn-git" type="button" title="版本同步" hidden>同步</button>
         <button id="btn-source" type="button" title="切换源码模式（⌘/）">
           <svg class="ico-code" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M5.6 4.2 2.2 8l3.4 3.8M10.4 4.2 13.8 8l-3.4 3.8" />
