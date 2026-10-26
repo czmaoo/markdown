@@ -336,7 +336,9 @@ export function createSidebar({
   // ---------- 渲染 ----------
   // 只画视口里的那几十行：几万个文件的文件夹也不会把 DOM 撑爆
 
-  const ROW_H = 26 // 行高写死，虚拟化靠它算偏移；改这里必须同步 style.css 的 .sb-row
+  // 行高：桌面 26，手机上换 44（手指点得中）。两边必须同步改——
+  // CSS 走 --sb-row-h，虚拟滚动按这个常量算偏移，任何一边单独改都会错位。
+  let ROW_H = 26
   const OVERSCAN = 8 // 上下各多画几行，滚动时不会看到空白
 
   /** 把树摊平成"当前可见的行"；折叠的目录不带孩子 */
@@ -596,6 +598,12 @@ export function createSidebar({
     updateTree(nodes) {
       state.nodes = sortTree([...(nodes || [])])
       render()
+    },
+    /** 换行高（窄屏 / 手机用），重算完必须重画否则偏移全是错的 */
+    setRowHeight(px) {
+      if (!px || px === ROW_H) return
+      ROW_H = px
+      if (state.root) render()
     },
     setActive(path) {
       state.active = path

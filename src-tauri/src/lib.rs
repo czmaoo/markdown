@@ -8,6 +8,31 @@ use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
+/// 起子进程的统一入口：Windows 上不许弹控制台窗口。
+///
+/// 打包出来的 exe 是 GUI 子系统（`windows_subsystem = "windows"`），进程自己
+/// 没有控制台。这时候 CreateProcess 去跑 git.exe 这类 console 程序，系统会给它
+/// 新建一个控制台窗口——就是用户看到那个黑框一闪。
+///
+/// 读一次仓库状态要起五六个 git 进程，打开个文件夹就能让黑框连成串，看着像中毒。
+/// `CREATE_NO_WINDOW` 让子进程根本不建控制台，标准输出照样能通过管道拿回来。
+///
+/// 别的平台没有这回事，原样返回 Command。
+pub(crate) fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    // 非 Windows 平台下面那段 cfg 会被整块去掉，这个 mut 就用不上了
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd
+}
+
 /// 扫描文件夹时跳过的目录
 const SKIP_DIRS: [&str; 9] = [
     ".git", ".obsidian", ".idea", ".vscode", "node_modules", "target", "dist", "build", "vendor",
@@ -153,7 +178,7 @@ fn open_url(url: String) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        background_command("open")
             .arg(&url)
             .spawn()
             .map_err(|e| format!("打开链接失败: {e}"))?;
@@ -162,7 +187,7 @@ fn open_url(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         // 走 FileProtocolHandler 而不是 cmd /c start，省得 URL 里的 & 被 shell 当分隔符
-        std::process::Command::new("rundll32")
+        background_command("rundll32")
             .arg("url.dll,FileProtocolHandler")
             .arg(&url)
             .spawn()
@@ -171,7 +196,7 @@ fn open_url(url: String) -> Result<(), String> {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::process::Command::new("xdg-open")
+        background_command("xdg-open")
             .arg(&url)
             .spawn()
             .map_err(|e| format!("打开链接失败: {e}"))?;
@@ -190,7 +215,7 @@ fn reveal_in_os(path: String) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = std::process::Command::new("open");
+        let mut cmd = background_command("open");
         if target.is_dir() {
             cmd.arg(&target);
         } else {
@@ -201,7 +226,7 @@ fn reveal_in_os(path: String) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("explorer");
+        let mut cmd = background_command("explorer");
         if target.is_dir() {
             cmd.arg(&target);
         } else {
@@ -218,7 +243,7 @@ fn reveal_in_os(path: String) -> Result<(), String> {
         } else {
             target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone())
         };
-        std::process::Command::new("xdg-open")
+        background_command("xdg-open")
             .arg(dir)
             .spawn()
             .map_err(|e| format!("打开文件管理器失败: {e}"))?;

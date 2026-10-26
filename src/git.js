@@ -176,7 +176,30 @@ export function createGitPanel({ mount, button, getRoot, beforeSync, onChange, o
 
   // ---------- 读状态 ----------
 
-  async function refresh() {
+  // 路径比较不能直接用 ===：macOS / Windows 的文件系统不区分大小写，用户选的
+  // 是 Markdown编辑器、git 从 .git 里读出来的是 markdown编辑器，分隔符也可能
+  // 混着 \ 和 /。不归一化的话下面每个判断都会认成「换了文件夹」。
+  function samePath(a, b) {
+    if (!a || !b) return a === b
+    const norm = (p) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+    return norm(a) === norm(b)
+  }
+
+  // 同一时刻只允许读一次。保存、切文件、窗口重新聚焦挨得近时会连着触发，
+  // 每次都起一串 git 进程既慢又让状态栏乱跳
+  let inflight = null
+  let touchTimer = 0
+  function refresh() {
+    if (inflight) return inflight
+    inflight = readStatus().finally(() => {
+      inflight = null
+      // 读的途中又换了文件夹：这一份已经是上一个目录的了，重读一次
+      if (!samePath(getRoot(), state.root)) refresh()
+    })
+    return inflight
+  }
+
+  async function readStatus() {
     const root = getRoot()
     state.root = root
     // 浏览器里没有后端，按钮直接藏掉
@@ -769,18 +792,28 @@ export function createGitPanel({ mount, button, getRoot, beforeSync, onChange, o
       return state.open
     },
     /** 文件夹换了、文件存了之后调一下，状态栏的文字才跟得上 */
-    async touch() {
+    touch() {
       const root = getRoot()
-      if (root !== state.root) {
-        await refresh()
-        return
+
+      // 换了文件夹要立刻刷：慢一步按钮上就还是上一个目录的改动数
+      if (!samePath(root, state.root)) {
+        clearTimeout(touchTimer)
+        touchTimer = 0
+        return refresh()
       }
-      if (root) await refresh()
-      else {
-        state.status = null
-        renderButton()
-        if (state.open) render()
-      }
+
+      // 连续保存、连点几下树时合并成一次，别每下都去起一串 git 进程
+      clearTimeout(touchTimer)
+      touchTimer = setTimeout(() => {
+        touchTimer = 0
+        if (root) {
+          refresh()
+        } else {
+          state.status = null
+          renderButton()
+          if (state.open) render()
+        }
+      }, 400)
     }
   }
 }

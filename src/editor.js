@@ -17,7 +17,8 @@ const cmTheme = EditorView.theme({
     height: "100%",
     backgroundColor: "transparent",
     color: "var(--fg)",
-    fontSize: "16px"
+    // 字号走 CSS 变量，用户在状态栏里能调（--editor-font 由 main.js 写在 :root 上）
+    fontSize: "var(--editor-font, 16px)"
   },
   ".cm-scroller": {
     fontFamily: "var(--font)",

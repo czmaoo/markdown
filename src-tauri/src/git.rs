@@ -15,7 +15,9 @@
 
 use serde::Serialize;
 use std::path::Path;
-use std::process::Command;
+use std::sync::OnceLock;
+
+use crate::background_command;
 
 /// 新建仓库时写进去的忽略规则，只挡系统垃圾文件，别替用户决定该忽略什么
 const GITIGNORE: &str = ".DS_Store\nThumbs.db\ndesktop.ini\n*.swp\n*~";
@@ -28,7 +30,7 @@ pub struct GitRemote {
     label: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct GitFile {
     path: String,
     /// new / mod / del / conflict
@@ -93,7 +95,6 @@ pub struct SyncReport {
 /// 用 Homebrew 装 git 的人（/opt/homebrew/bin）在那里根本找不到。
 /// 所以 PATH 里没有就挨个试常见安装位置，找到哪个用哪个，进程内缓存一次。
 fn git_bin() -> &'static str {
-    use std::sync::OnceLock;
     static BIN: OnceLock<String> = OnceLock::new();
 
     BIN.get_or_init(|| {
@@ -115,7 +116,7 @@ fn git_bin() -> &'static str {
         };
 
         for candidate in candidates {
-            let works = Command::new(candidate)
+            let works = background_command(candidate)
                 .arg("--version")
                 .output()
                 .map(|out| out.status.success())
@@ -131,7 +132,7 @@ fn git_bin() -> &'static str {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(git_bin())
+    let out = background_command(git_bin())
         .args(args)
         .current_dir(dir)
         // 没终端可问，别等；凭据助手 / ssh-agent 该有的自然会成功
@@ -196,14 +197,45 @@ fn is_repo(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn branch_of(dir: &Path) -> String {
-    git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default()
+/// 一次问完两件事：是不是工作区、仓库根在哪。
+///
+/// 拆成两条 `rev-parse` 就是两次进程创建；Windows 上一次 CreateProcess 三四十
+/// 毫秒，刷新状态时这种开销全落在用户等待里。不是仓库时整条命令会失败，
+/// 返回 None 就够了。
+fn work_tree(dir: &Path) -> Option<String> {
+    let out = git(dir, &["rev-parse", "--is-inside-work-tree", "--show-toplevel"]).ok()?;
+    let mut lines = out.lines();
+    if lines.next()?.trim() != "true" {
+        return None;
+    }
+    Some(lines.next().unwrap_or("").trim().to_string())
 }
 
-fn repo_root(dir: &Path) -> Option<String> {
-    git(dir, &["rev-parse", "--show-toplevel"])
-        .ok()
-        .filter(|s| !s.is_empty())
+/// `git --version` 每次刷新都问一遍没有意义，进程内缓存。
+/// 顺带用它判断这台机器装没装 git。
+fn git_version() -> Option<String> {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    if let Some(v) = VERSION.get() {
+        return Some(v.clone());
+    }
+
+    // 不设 cwd：当前目录可能已经被删了、或者挂在掉线的网络盘上，
+    // 那是路径的问题，跟 git 装没装无关
+    let out = background_command(git_bin()).arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    // 只在成功时落缓存：用户刚装完 git 回来点一下刷新就该认出来，不用重启
+    let _ = VERSION.set(text.clone());
+    Some(text)
+}
+
+fn branch_of(dir: &Path) -> String {
+    git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default()
 }
 
 fn parse_remotes(text: &str) -> Vec<GitRemote> {
@@ -269,26 +301,41 @@ fn host_of(url: &str) -> String {
         .to_string()
 }
 
-/// 把 `XY path` 拆成 (kind, path)
-fn parse_change_line(line: &str) -> Option<(String, String)> {
-    if line.len() < 3 || !line.is_char_boundary(3) {
-        return None;
-    }
-    let xy = &line[..2];
-    let mut path = line[3..].to_string();
+/// `git status --porcelain=v2 --branch` 的解析结果
+struct Porcelain {
+    branch: String,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    changes: Vec<GitFile>,
+}
 
-    // 改名：`R  old -> new`，只关心新名字
-    if let Some((_, new)) = path.rsplit_once(" -> ") {
-        path = new.to_string();
+impl Porcelain {
+    fn empty() -> Self {
+        Self {
+            branch: String::new(),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            changes: Vec::new(),
+        }
     }
-    // 路径带引号是 core.quotepath 没关干净，兜一下
-    if path.len() >= 2 && path.starts_with('"') && path.ends_with('"') {
-        path = path[1..path.len() - 1].to_string();
-    }
+}
 
-    let kind = if xy == "??" {
-        "new"
-    } else if xy.contains('U') || xy == "AA" || xy == "DD" {
+/// 从 porcelain v2 里取第 `n` 个空格分隔字段之后的全部内容。
+///
+/// 路径里能带空格，所以不能用 `nth(n)` 只取一个字段；改名行（`2 ...`）后面
+/// 跟的是 `path\t原路径`，只要 tab 前面那截。
+fn field_path(line: &str, n: usize) -> String {
+    let joined = line.split(' ').skip(n).collect::<Vec<_>>().join(" ");
+    joined.split('\t').next().unwrap_or("").trim().to_string()
+}
+
+/// 把 `XY` 映射成前端认的四种状态。
+///
+/// X 是暂存区、Y 是工作区，任一侧是 D 就算删除、A 就算新增；改名 / 修改都归到 mod。
+fn change_kind(xy: &str) -> &'static str {
+    if xy.contains('U') || xy == "AA" || xy == "DD" {
         "conflict"
     } else if xy.contains('D') {
         "del"
@@ -296,9 +343,86 @@ fn parse_change_line(line: &str) -> Option<(String, String)> {
         "new"
     } else {
         "mod"
-    };
+    }
+}
 
-    Some((kind.to_string(), path))
+/// 一次 `git status --porcelain=v2 --branch` 就能拿到分支、上游、领先落后和改动列表。
+///
+/// 以前这些是五条命令分头问的（rev-parse × 4 + status + rev-list），每次都起一个
+/// git 进程；Windows 上光进程创建就得两百多毫秒，还会带出一串控制台窗口。
+///
+/// 输出长这样：
+/// ```text
+/// # branch.oid 6f2a...
+/// # branch.head main
+/// # branch.upstream github/main
+/// # branch.ab +1 -0
+/// 1 .M N... 100644 100644 100644 3b5c... 3b5c... 日记/十月.md
+/// 2 R. N... 100644 100644 100644 abc... abc... R100 新.md\t旧.md
+/// u UU N... 100644 100644 100644 100644 aaa... bbb... ccc... 冲突.md
+/// ? 新笔记.md
+/// ```
+fn parse_porcelain_v2(text: &str) -> Porcelain {
+    let mut out = Porcelain::empty();
+
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            let name = rest.trim();
+            // detached HEAD 时 git 给的是 (detached)，沿用 rev-parse 的叫法
+            out.branch = if name == "(detached)" {
+                "HEAD".to_string()
+            } else {
+                name.to_string()
+            };
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            let name = rest.trim();
+            if !name.is_empty() {
+                out.upstream = Some(name.to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            // `+领先 -落后`
+            for token in rest.split_whitespace() {
+                if let Some(n) = token.strip_prefix('+') {
+                    out.ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = token.strip_prefix('-') {
+                    out.behind = n.parse().unwrap_or(0);
+                }
+            }
+            continue;
+        }
+        if line.starts_with("# ") {
+            continue;
+        }
+
+        // 剩下的都是改动行，首字符区分类型
+        let (kind, path) = match line.chars().next() {
+            Some('?') => ("new", field_path(line, 1)),
+            // 未合并（冲突）：u XY sub m1 m2 m3 mW h1 h2 h3 path
+            Some('u') => ("conflict", field_path(line, 10)),
+            // 普通改动：1 XY sub mH mI mW hH hI path
+            // 改名/复制：2 XY sub mH mI mW hH hI Xscore path\t原路径
+            Some('1') | Some('2') => {
+                let xy = line.split(' ').nth(1).unwrap_or("");
+                let at = if line.starts_with('2') { 9 } else { 8 };
+                (change_kind(xy), field_path(line, at))
+            }
+            // `!` 是被忽略的文件，不关心
+            _ => continue,
+        };
+
+        if !path.is_empty() {
+            out.changes.push(GitFile {
+                path,
+                kind: kind.to_string(),
+            });
+        }
+    }
+
+    out
 }
 
 /// 主远端：优先 github，其次 gitee，最后随便哪个
@@ -323,52 +447,46 @@ fn ensure_identity(dir: &Path) -> Result<(), String> {
 }
 
 /// 读一次仓库状态。不是仓库也会正常返回（repo 为 None），让前端去引导初始化。
+///
+/// 全程只起四个 git 进程（版本号首次之后不再问）：
+/// rev-parse → status --porcelain=v2 → remote -v → log -1。
+/// 之前是九个，Windows 上打开一个文件夹能明显卡一下。
 fn snapshot(root: &str) -> Result<GitStatus, String> {
     let dir = Path::new(root);
     if !dir.is_dir() {
         return Err("这个路径不是一个文件夹".to_string());
     }
 
-    let version = match git(dir, &["--version"]) {
-        Ok(v) => v,
-        Err(_) => return Ok(GitStatus::empty(false, String::new())),
+    let Some(version) = git_version() else {
+        return Ok(GitStatus::empty(false, String::new()));
     };
 
-    if !is_repo(dir) {
+    // 一次问完「是不是仓库」和「根在哪」；不是仓库就没必要往下问
+    let Some(repo) = work_tree(dir) else {
         return Ok(GitStatus::empty(true, version));
-    }
-
+    };
     // 文件夹可能是仓库里的一层，统一按仓库根目录来操作
-    let repo = repo_root(dir).unwrap_or_else(|| root.to_string());
+    let repo = if repo.is_empty() {
+        root.to_string()
+    } else {
+        repo
+    };
     let workdir = Path::new(&repo);
 
-    let branch = branch_of(workdir);
-    let upstream = git(workdir, &["rev-parse", "--symbolic-full-name", "@{u}"])
-        .ok()
-        .filter(|s| !s.is_empty());
-
-    // @{u} 不存在时这条会失败，那就是 0/0，不用特意区分
-    let counts = git(workdir, &["rev-list", "--left-right", "--count", "@{u}...HEAD"])
-        .unwrap_or_default();
-    let mut nums = counts.split_whitespace();
-    let behind: u32 = nums.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let ahead: u32 = nums.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let porcelain = parse_porcelain_v2(
+        &git(
+            workdir,
+            // core.quotepath=false：否则中文文件名会被转成 \344\270\255 这种
+            &["-c", "core.quotepath=false", "status", "--porcelain=v2", "--branch"],
+        )
+        .unwrap_or_default(),
+    );
 
     let mut remotes = parse_remotes(&git(workdir, &["remote", "-v"]).unwrap_or_default());
     // 主远端排前面，用户一眼能看出拉取走的是哪个
     if let Some(primary) = primary_remote(&remotes) {
         remotes.sort_by_key(|r| usize::from(r.name != primary));
     }
-
-    let changes = git(
-        workdir,
-        &["-c", "core.quotepath=false", "status", "--porcelain=v1"],
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter_map(parse_change_line)
-    .map(|(kind, path)| GitFile { path, kind })
-    .collect();
 
     let log = git(workdir, &["log", "-1", "--pretty=%s%n%ct"]).unwrap_or_default();
     let mut lines = log.lines();
@@ -382,12 +500,12 @@ fn snapshot(root: &str) -> Result<GitStatus, String> {
         installed: true,
         version,
         repo: Some(repo),
-        branch,
-        upstream,
-        ahead,
-        behind,
+        branch: porcelain.branch,
+        upstream: porcelain.upstream,
+        ahead: porcelain.ahead,
+        behind: porcelain.behind,
         remotes,
-        changes,
+        changes: porcelain.changes,
         last_message,
         last_time,
     })
@@ -666,30 +784,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_porcelain_lines() {
+    fn parses_porcelain_v2() {
+        let text = "\
+# branch.oid 6f2a9c
+# branch.head main
+# branch.upstream github/main
+# branch.ab +1 -2
+1 .M N... 100644 100644 100644 3b5c1d 3b5c1d 日记/十月.md
+2 R. N... 100644 100644 100644 abc123 abc123 R100 新名字.md\t旧名字.md
+u UU N... 100644 100644 100644 100644 aaa111 bbb222 ccc333 冲突.md
+? 新 笔记.md
+! 被忽略.log";
+
+        let p = parse_porcelain_v2(text);
+        assert_eq!(p.branch, "main");
+        assert_eq!(p.upstream.as_deref(), Some("github/main"));
+        assert_eq!(p.ahead, 1);
+        assert_eq!(p.behind, 2);
         assert_eq!(
-            parse_change_line("?? 新笔记.md"),
-            Some(("new".to_string(), "新笔记.md".to_string()))
+            p.changes.len(),
+            4,
+            "改名的原路径、被忽略的文件都不该算进来：{:?}",
+            p.changes
         );
-        assert_eq!(
-            parse_change_line(" M 日记/十月.md"),
-            Some(("mod".to_string(), "日记/十月.md".to_string()))
-        );
-        assert_eq!(
-            parse_change_line(" D assets/a.png"),
-            Some(("del".to_string(), "assets/a.png".to_string()))
-        );
-        assert_eq!(
-            parse_change_line("R  旧.md -> 新.md"),
-            Some(("mod".to_string(), "新.md".to_string()))
-        );
-        assert_eq!(
-            parse_change_line("UU 冲突.md"),
-            Some(("conflict".to_string(), "冲突.md".to_string()))
-        );
-        // 太短的行不能 panic
-        assert_eq!(parse_change_line(""), None);
-        assert_eq!(parse_change_line("M"), None);
+
+        assert_eq!(p.changes[0].path, "日记/十月.md");
+        assert_eq!(p.changes[0].kind, "mod");
+        // 改名只留新名字
+        assert_eq!(p.changes[1].path, "新名字.md");
+        assert_eq!(p.changes[1].kind, "mod");
+        assert_eq!(p.changes[2].kind, "conflict");
+        // 路径里的空格不能丢
+        assert_eq!(p.changes[3].path, "新 笔记.md");
+        assert_eq!(p.changes[3].kind, "new");
+    }
+
+    #[test]
+    fn handles_empty_and_detached_repos() {
+        // 空仓库：有分支名，没有上游，没有改动
+        let p = parse_porcelain_v2("# branch.oid (initial)\n# branch.head main\n");
+        assert_eq!(p.branch, "main");
+        assert!(p.upstream.is_none());
+        assert_eq!((p.ahead, p.behind), (0, 0));
+        assert!(p.changes.is_empty());
+
+        // detached HEAD 沿用 rev-parse 的叫法
+        let p = parse_porcelain_v2("# branch.head (detached)\n");
+        assert_eq!(p.branch, "HEAD");
+
+        // 兜底：什么都解析不出来也不能 panic
+        assert!(parse_porcelain_v2("").changes.is_empty());
+    }
+
+    #[test]
+    fn maps_change_kinds() {
+        assert_eq!(change_kind("D."), "del");
+        assert_eq!(change_kind(".D"), "del");
+        assert_eq!(change_kind("A."), "new");
+        assert_eq!(change_kind(".A"), "new");
+        assert_eq!(change_kind("UU"), "conflict");
+        assert_eq!(change_kind("AA"), "conflict");
+        assert_eq!(change_kind("DD"), "conflict");
+        assert_eq!(change_kind("M."), "mod");
+        assert_eq!(change_kind("R."), "mod");
     }
 
     #[test]
@@ -746,7 +903,7 @@ mod tests {
         // 缓存过：同一个进程里两次结果必须一致
         assert_eq!(bin, git_bin());
 
-        let out = Command::new(bin).arg("--version").output().unwrap();
+        let out = background_command(bin).arg("--version").output().unwrap();
         assert!(out.status.success(), "解析出来的 git 跑不起来：{bin}");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.to_lowercase().contains("git version"), "{text}");

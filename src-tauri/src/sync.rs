@@ -1112,13 +1112,13 @@ fn handle_callback(mut stream: std::net::TcpStream) {
 
 fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let _ = crate::background_command("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
+    let _ = crate::background_command("cmd")
         .args(["/C", "start", "", url])
         .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = crate::background_command("xdg-open").arg(url).spawn();
 }
 
 // ---------------- 单测 ----------------

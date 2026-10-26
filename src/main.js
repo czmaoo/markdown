@@ -3,6 +3,7 @@ import { createEditor } from "./editor.js"
 import { createSidebar, sortTree } from "./sidebar.js"
 import { createGitPanel } from "./git.js"
 import { createWorkspaceMenu } from "./workspaces.js"
+import { createFormatBar } from "./formatbar.js"
 import { createSearch } from "./search.js"
 import { createHelp } from "./help.js"
 import { setSourceMode, setImageResolver, tableRangeAt } from "./markdown.js"
@@ -22,8 +23,14 @@ const el = {
   tabs: $("tabs"),
   counts: $("counts"),
   editor: $("editor"),
-  sidebar: $("sidebar")
+  sidebar: $("sidebar"),
+  body: $("body"),
+  scrim: $("drawer-scrim")
 }
+
+/// 窄屏（手机）：文件树改成抽屉，顶栏换成 ☰ + 文件名 + 保存
+const drawerQuery = window.matchMedia("(max-width: 720px)")
+const isMobile = () => drawerQuery.matches
 
 const SESSION_KEY = "mojian:session"
 const LEGACY_DRAFT_KEY = "mojian:draft"
@@ -1270,8 +1277,20 @@ function insertImage(markdown) {
   view.focus()
 }
 
-async function handleImageFile(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer())
+/** 格式栏里的「图片」：用隐藏的 file input 唤起系统选择器，
+    拿到的还是 File 对象，直接复用粘贴图片那条通路 */
+function pickImageFile() {
+  const input = document.createElement("input")
+  input.type = "file"
+  input.accept = "image/*"
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0]
+    if (file) handleImageFile(file)
+  })
+  input.click()
+}
+
+async function handleImageFile(file) {  const bytes = new Uint8Array(await file.arrayBuffer())
   const name = stampName(extOf(file))
 
   // 浏览器没有文件系统，直接内联成 data URL
@@ -1423,7 +1442,11 @@ try {
 
 sidebar = createSidebar({
   mount: el.sidebar,
-  onOpen: openFromTree,
+  // 手机上点完文件就把抽屉收起来，别挡着正文
+  onOpen: async (node) => {
+    await openFromTree(node)
+    if (isMobile()) setDrawer(false)
+  },
   onCreate: createEntry,
   onRename: renameEntry,
   onDelete: deleteEntry,
@@ -1433,7 +1456,11 @@ sidebar = createSidebar({
   // 标题就是工作区入口，点一下换一个区
   onTitleClick: (anchorEl) => openWorkspaceMenu(anchorEl),
   onClose: () => {
-    // 只是收起，工作区还留在列表里，随时能切回来
+    // 手机上的 × 只是收起抽屉；桌面上这个 × 关的是整个工作区
+    if (isMobile()) {
+      setDrawer(false)
+      return
+    }
     switchWorkspace(null)
   }
 })
@@ -1481,23 +1508,49 @@ workspaceMenu = createWorkspaceMenu({
 
 $("btn-workspace").addEventListener("click", () => openWorkspaceMenu($("btn-workspace")))
 
-// ---------- 文件树显隐（状态栏左下角）----------
+// ---------- 文件树显隐（状态栏左下角 / 窄屏抽屉）----------
 
 const SIDEBAR_KEY = "mojian:sidebar"
 const btnSidebar = $("btn-sidebar")
+const btnDrawer = $("btn-drawer")
+
+/** 手机上的抽屉开合。桌面端这套不生效（侧栏是常驻的） */
+function setDrawer(open) {
+  const on = !!open && !!sidebar?.root
+  // 关键：侧栏可能因为"上次在桌面隐藏过文件树"或者启动时直接恢复工作区而处于
+  // hidden（display:none）。这时候只切 class 是滑不出来的，屏幕上只剩一层遮罩。
+  if (on) sidebar.setVisible(true)
+  el.body.classList.toggle("is-drawer-open", on)
+  el.scrim.hidden = !on
+  btnDrawer.setAttribute("aria-expanded", on ? "true" : "false")
+  syncSidebarButton()
+}
+
+function drawerOpen() {
+  return el.body.classList.contains("is-drawer-open")
+}
 
 function syncSidebarButton() {
   const hasFolder = !!sidebar?.root
-  btnSidebar.hidden = !hasFolder
+  btnDrawer.hidden = !hasFolder
+  // 手机上的入口是顶栏那三条杠，状态栏这个按钮没位置放
+  btnSidebar.hidden = !hasFolder || isMobile()
   if (!hasFolder) return
 
-  const shown = !el.sidebar.hidden
+  const shown = isMobile() ? drawerOpen() : !el.sidebar.hidden
   btnSidebar.classList.toggle("is-on", shown)
   btnSidebar.title = shown ? "隐藏文件树" : "显示文件树"
   btnSidebar.setAttribute("aria-pressed", shown ? "true" : "false")
 }
 
 function setSidebarVisible(visible, remember = true) {
+  // 窄屏上"显示文件树"= 拉开抽屉；侧栏本身始终渲染，靠 transform 滑进来
+  if (isMobile()) {
+    if (visible && sidebar?.root) sidebar.setVisible(true)
+    setDrawer(visible)
+    return
+  }
+
   sidebar?.setVisible(visible)
   if (remember) {
     try {
@@ -1506,12 +1559,27 @@ function setSidebarVisible(visible, remember = true) {
       /* 忽略 */
     }
   }
+  syncSidebarButton()
 }
 
-// 上次是不是把文件树收起来了
-sidebar.setVisible(localStorage.getItem(SIDEBAR_KEY) !== "1")
+// 上次是不是把文件树收起来了。窄屏上侧栏始终渲染，显隐交给抽屉的 transform 管，
+// 否则会出现"点了三条杠只看到遮罩、面板打不开"
+sidebar.setVisible(isMobile() ? true : localStorage.getItem(SIDEBAR_KEY) !== "1")
 syncSidebarButton()
 btnSidebar.addEventListener("click", () => setSidebarVisible(el.sidebar.hidden))
+btnDrawer.addEventListener("click", () => setDrawer(!drawerOpen()))
+el.scrim.addEventListener("click", () => setDrawer(false))
+
+// 跨过断点时把两套状态各自复位，别让抽屉的样式漏到桌面上
+drawerQuery.addEventListener("change", () => {
+  sidebar?.setRowHeight(isMobile() ? 44 : 26)
+  el.body.classList.remove("is-drawer-open")
+  el.scrim.hidden = true
+  if (!isMobile()) sidebar?.setVisible(localStorage.getItem(SIDEBAR_KEY) !== "1")
+  syncSidebarButton()
+})
+
+sidebar.setRowHeight?.(isMobile() ? 44 : 26)
 
 // ---------- 搜索 ----------
 
@@ -1614,6 +1682,16 @@ const searchUI = createSearch({
   onClose: () => view.focus()
 })
 
+// ---------- 格式快捷栏（窄屏才有：手机上没有 ⌘B 可按）----------
+
+const formatBar = createFormatBar({
+  el: $("formatbar"),
+  getView: () => view,
+  onPickImage: pickImageFile
+})
+formatBar.setVisible(isMobile())
+drawerQuery.addEventListener("change", () => formatBar.setVisible(isMobile()))
+
 // ---------- 工作区：恢复上次那个 ----------
 
 paintWorkspaceName()
@@ -1655,6 +1733,119 @@ $("btn-newtab").addEventListener("click", newDocument)
 
 const helpUI = createHelp({ mount: $("help-overlay") })
 $("btn-help").addEventListener("click", () => helpUI.toggle())
+
+// ---------- 正文字号 ----------
+
+const FONT_KEY = "mojian:font"
+const FONT_MIN = 12
+const FONT_MAX = 26
+
+const zoomBtn = $("btn-zoom")
+const zoomPop = $("zoom-pop")
+const zoomValue = $("zoom-value")
+const zoomMinus = $("zoom-minus")
+const zoomPlus = $("zoom-plus")
+const zoomReset = $("zoom-reset")
+
+/** 没手动调过就跟断点默认走：桌面 16，窄屏 17（见 style.css） */
+function defaultFont() {
+  return isMobile() ? 17 : 16
+}
+
+function savedFont() {
+  const raw = Number(localStorage.getItem(FONT_KEY))
+  return Number.isFinite(raw) && raw >= FONT_MIN && raw <= FONT_MAX ? Math.round(raw) : 0
+}
+
+function currentFont() {
+  return savedFont() || defaultFont()
+}
+
+/** px 传 0 = 恢复默认（去掉行内变量，交回 CSS 的断点默认） */
+function applyFont(px) {
+  const root = document.documentElement
+  if (px) {
+    const clamped = Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(px)))
+    root.style.setProperty("--editor-font", `${clamped}px`)
+    try {
+      localStorage.setItem(FONT_KEY, String(clamped))
+    } catch {
+      /* 忽略 */
+    }
+  } else {
+    root.style.removeProperty("--editor-font")
+    try {
+      localStorage.removeItem(FONT_KEY)
+    } catch {
+      /* 忽略 */
+    }
+  }
+  paintZoom()
+}
+
+function paintZoom() {
+  const px = currentFont()
+  zoomValue.textContent = `${px}px`
+  zoomMinus.disabled = px <= FONT_MIN
+  zoomPlus.disabled = px >= FONT_MAX
+  zoomReset.hidden = !savedFont()
+}
+
+function placeZoom() {
+  const rect = zoomBtn.getBoundingClientRect()
+  const width = zoomPop.offsetWidth || 178
+  const height = zoomPop.offsetHeight || 118
+
+  let left = rect.right - width
+  left = Math.min(Math.max(8, left), window.innerWidth - width - 8)
+  // 状态栏在最底下，弹层一律往上翻
+  const top = Math.max(8, rect.top - height - 8)
+
+  zoomPop.style.left = `${Math.round(left)}px`
+  zoomPop.style.top = `${Math.round(top)}px`
+}
+
+function closeZoom() {
+  if (zoomPop.hidden) return
+  zoomPop.hidden = true
+  zoomBtn.setAttribute("aria-expanded", "false")
+}
+
+function toggleZoom() {
+  if (!zoomPop.hidden) {
+    closeZoom()
+    return
+  }
+  paintZoom()
+  zoomPop.hidden = false
+  zoomBtn.setAttribute("aria-expanded", "true")
+  placeZoom()
+  requestAnimationFrame(placeZoom)
+}
+
+zoomBtn.addEventListener("click", toggleZoom)
+zoomMinus.addEventListener("click", () => applyFont(currentFont() - 1))
+zoomPlus.addEventListener("click", () => applyFont(currentFont() + 1))
+zoomReset.addEventListener("click", () => applyFont(0))
+
+document.addEventListener("pointerdown", (event) => {
+  if (zoomPop.hidden) return
+  if (zoomPop.contains(event.target) || zoomBtn.contains(event.target)) return
+  closeZoom()
+})
+
+document.addEventListener("keydown", (event) => {
+  if (!zoomPop.hidden && event.key === "Escape") closeZoom()
+})
+
+// 跨断点时默认字号会变，标签上的数字要跟着更新
+drawerQuery.addEventListener("change", () => paintZoom())
+
+{
+  const px = savedFont()
+  if (px) document.documentElement.style.setProperty("--editor-font", `${px}px`)
+  paintZoom()
+}
 
 // ---------- 主题 ----------
 
@@ -1904,6 +2095,11 @@ window.__mojian = {
   activate: activateTab,
   close: closeTab
 }
+
+
+
+
+
 
 
 

@@ -9,6 +9,11 @@
   <body>
     <div id="app">
       <header id="topbar">
+        <button id="btn-drawer" type="button" title="文件树" aria-label="文件树" aria-expanded="false" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.6 4.4h10.8M2.6 8h10.8M2.6 11.6h10.8" />
+          </svg>
+        </button>
         <span class="brand">墨笺</span>
         <span id="filename">未命名.md</span>
         <span class="spacer"></span>
@@ -32,8 +37,10 @@
       </header>
       <div id="body">
         <aside id="sidebar" hidden></aside>
+        <div id="drawer-scrim" hidden></div>
         <main id="editor"></main>
       </div>
+      <div id="formatbar" hidden></div>
       <div id="tabbar">
         <div id="tabs" role="tablist" aria-label="打开的文件"></div>
         <button id="btn-newtab" type="button" title="新建标签页（⌘T）" aria-label="新建标签页">
@@ -52,6 +59,7 @@
         <span id="counts"></span>
         <span class="spacer"></span>
         <button id="btn-git" type="button" title="版本同步" hidden>同步</button>
+        <button id="btn-zoom" type="button" title="正文字号" aria-haspopup="dialog" aria-expanded="false">Aa</button>
         <button id="btn-source" type="button" title="切换源码模式（⌘/）">
           <svg class="ico-code" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M5.6 4.2 2.2 8l3.4 3.8M10.4 4.2 13.8 8l-3.4 3.8" />
@@ -63,6 +71,15 @@
           <span id="source-label">源码</span>
         </button>
       </footer>
+    </div>
+    <div id="zoom-pop" hidden>
+      <span class="zoom-label">正文字号</span>
+      <div class="zoom-row">
+        <button id="zoom-minus" type="button" title="小一点">A－</button>
+        <span id="zoom-value">16</span>
+        <button id="zoom-plus" type="button" title="大一点">A＋</button>
+      </div>
+      <button id="zoom-reset" class="zoom-reset" type="button">恢复默认</button>
     </div>
     <div id="search-overlay" hidden></div>
     <div id="help-overlay" hidden></div>

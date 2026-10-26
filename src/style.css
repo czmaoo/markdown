@@ -19,6 +19,10 @@
   /* 同步面板里"新增 / 删除"的标记色，和主题无关但要跟着深浅色走 */
   --diff-add: #3f7a4f;
   --diff-del: #b04a3a;
+
+  /* 正文字号：用户在状态栏调过就会写成行内样式盖掉这里；
+     没调过就按默认值——桌面 16，窄屏 17（见文件末尾的窄屏覆盖） */
+  --editor-font: 16px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -82,7 +86,8 @@ body {
   /* 列宽必须写成 minmax(0, 1fr)：写 auto 或者留空的话，grid item 的
      自动最小尺寸会被内容顶开，标签栏一多就把整个窗口拉宽、正文开始横向滚动 */
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  /* 顶栏 / 正文 / 格式栏 / 标签栏 / 状态栏；格式栏只在窄屏出现，桌面那行高度是 0 */
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
   height: 100dvh;
   overflow: hidden;
 }
@@ -105,6 +110,20 @@ body {
   font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--accent);
+}
+
+/* 抽屉开关只在窄屏出现（桌面有常驻侧栏） */
+#btn-drawer {
+  display: none;
+}
+
+#btn-drawer svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
 }
 
 #filename {
@@ -477,8 +496,9 @@ button:active {
   position: absolute;
   left: 0;
   right: 0;
-  /* 行高必须和 sidebar.js 的 ROW_H 一致，否则偏移会错位 */
-  height: 26px;
+  /* 行高必须和 sidebar.js 的 ROW_H 一致，否则偏移会错位；
+     手机上换成 --sb-row-h 的 44px，JS 那边同步改（setRowHeight） */
+  height: var(--sb-row-h, 26px);
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -1561,6 +1581,82 @@ mark {
   button {
     padding: 5px 10px;
   }
+
+  /* ---- 顶栏：按钮不许再被压成竖排 ---- */
+  #topbar button {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  #btn-drawer {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 7px;
+  }
+
+  #filename {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    font-size: 13px;
+  }
+
+  /* 工作区切换收进抽屉标题，主题/说明进顶栏右侧，顶栏只留必要的几个。
+     注意：真正生效的那条在文件最末尾（组件样式是后追加的，会盖住这里） */
+  #btn-help .btn-label {
+    display: none;
+  }
+
+  #btn-help {
+    padding: 5px 7px;
+  }
+
+  /* ---- 侧栏变抽屉 ---- */
+  #sidebar {
+    font-size: 13.5px;
+    transform: translateX(-102%);
+    transition: transform 0.22s ease;
+    box-shadow: 0 0 0 1px var(--divider), 0 16px 44px rgba(0, 0, 0, 0.16);
+  }
+
+  #body.is-drawer-open #sidebar {
+    transform: translateX(0);
+  }
+
+  #drawer-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    border: none;
+    background: rgba(28, 27, 25, 0.22);
+  }
+
+  #drawer-scrim[hidden] {
+    display: none;
+  }
+
+  /* 手指点得中：行高交给 CSS 变量，sidebar.js 会按同一个值算虚拟滚动 */
+  :root {
+    --sb-row-h: 44px;
+  }
+
+  /* ---- 标签栏和状态栏瘦身 ---- */
+  #tabbar {
+    height: 30px;
+    padding: 0 6px;
+  }
+
+  #counts,
+  #btn-sidebar {
+    display: none;
+  }
+
+  #statusbar {
+    height: auto;
+    min-height: 28px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 /* 手机上说明弹窗铺满，导航变成横向标签 */
@@ -2617,4 +2713,287 @@ mark {
   margin-top: 4px;
   padding-top: 11px;
   border-top: 1px solid var(--divider);
+}
+
+/* ---------- 窄屏最终覆盖 ----------
+   必须放在文件最末尾：工作区 / 同步这些组件样式是后追加的，
+   同优先级的选择器会盖住前面 @media 里的声明。 */
+
+@media (max-width: 720px) {
+  /* 顶栏只留：☰ · 文件名 · 打开 · 保存 · 说明 */
+  #btn-workspace,
+  #btn-theme {
+    display: none;
+  }
+
+  #sidebar {
+    width: min(82vw, 320px);
+  }
+}
+
+/* ---------- 正文字号 ---------- */
+
+@media (max-width: 720px) {
+  /* 手机默认比桌面大一号 */
+  :root {
+    --editor-font: 17px;
+  }
+}
+
+#zoom-pop {
+  position: fixed;
+  z-index: 100;
+  width: 178px;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.15), 0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+#zoom-pop[hidden] {
+  display: none;
+}
+
+.zoom-label {
+  display: block;
+  padding: 0 2px 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+}
+
+.zoom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zoom-row button {
+  flex: 1;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+#zoom-value {
+  flex: none;
+  min-width: 42px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom-reset {
+  width: 100%;
+  margin-top: 8px;
+  padding: 5px 0;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  color: var(--secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--faint);
+  cursor: pointer;
+}
+
+.zoom-reset:hover {
+  background: transparent;
+  color: var(--fg);
+}
+
+/* ---------- 手机上的格式快捷栏 ---------- */
+
+#formatbar {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  #formatbar:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 42px;
+    padding: 0 6px 0 8px;
+    border-top: 1px solid var(--divider);
+    background: var(--panel);
+  }
+
+  /* 按钮区自己横向滚，「⋯」留在外面永远点得到 */
+  .fb-strip {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* 软键盘弹起时别让这排在横滑时带着整页动 */
+    touch-action: pan-x;
+  }
+
+  /* 滚动条藏起来，跟文件树一致 */
+  .fb-strip::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.fb-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.fb-btn:hover {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* 按下即生效，给个明显的反馈，手机上才摸得着 */
+.fb-btn:active {
+  background: var(--selection);
+  color: var(--fg);
+}
+
+.fb-text {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.fb-btn b,
+.fb-btn i,
+.fb-btn s {
+  font-size: 14px;
+  line-height: 1;
+  font-style: normal;
+}
+
+.fb-btn i {
+  font-style: italic;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.fb-btn s {
+  text-decoration: line-through;
+}
+
+.fb-btn svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fb-btn svg circle {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* 「⋯」把剩下的按钮推到右边，按钮少的时候不会挤在左边 */
+.fb-more {
+  margin-left: auto;
+}
+
+/* ---------- 格式栏的按钮选择面板 ---------- */
+
+#format-panel {
+  position: fixed;
+  z-index: 110;
+  width: min(92vw, 340px);
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+#format-panel[hidden] {
+  display: none;
+}
+
+.fp-head {
+  padding: 0 2px 10px;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--faint);
+}
+
+.fp-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.fp-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fp-item.is-on {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: var(--panel);
+}
+
+/* 已显示的加个对勾，比只靠边框颜色更清楚 */
+.fp-item.is-on::after {
+  content: "✓";
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.fp-ico {
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  width: 18px;
+}
+
+.fp-item svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fp-item svg circle {
+  fill: currentColor;
+  stroke: none;
+}
+
+.fp-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
