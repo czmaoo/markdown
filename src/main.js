@@ -1592,22 +1592,55 @@ async function runQuery(q) {
 
   // 浏览器兜底：在内存里的文件树上搜
   const needle = q.toLowerCase()
+  const rootPath = sidebar?.root
   const files = []
+  const folders = []
   const walk = (nodes) => {
     for (const node of nodes || []) {
-      if (node.isDir) walk(node.children)
-      else if (node.file) files.push(node)
+      if (node.isDir) {
+        folders.push(node)
+        walk(node.children)
+      } else if (node.file) files.push(node)
     }
   }
   walk(currentTree)
-  if (!files.length) return []
+  if (!files.length && !folders.length) return []
+
+  const relOf = (path) => {
+    if (!rootPath || !path.startsWith(rootPath)) return path
+    return path.slice(rootPath.length).replace(/^[\\/]/, "")
+  }
 
   const hits = []
+
+  // 文件夹名先来，和后端一个顺序
+  for (const node of folders) {
+    if (hits.length >= 6) break
+    if (node.name.toLowerCase().includes(needle)) {
+      hits.push({
+        path: node.path,
+        rel: relOf(node.path),
+        name: node.name,
+        line: 0,
+        text: relOf(node.path),
+        kind: "dir",
+        node
+      })
+    }
+  }
 
   for (const node of files) {
     if (hits.length >= 80) break
     if (node.path.toLowerCase().includes(needle)) {
-      hits.push({ path: node.path, name: node.name, line: 0, text: node.path, kind: "name", node })
+      hits.push({
+        path: node.path,
+        rel: relOf(node.path),
+        name: node.name,
+        line: 0,
+        text: relOf(node.path),
+        kind: "name",
+        node
+      })
     }
   }
 
@@ -1623,6 +1656,7 @@ async function runQuery(q) {
       if (lines[i].toLowerCase().includes(needle)) {
         hits.push({
           path: node.path,
+          rel: relOf(node.path),
           name: node.name,
           line: i + 1,
           text: lines[i].trim().slice(0, 160),
@@ -1650,6 +1684,15 @@ function jumpTo(hit, query) {
 
 async function openHit(hit, query) {
   searchUI.close()
+
+  // 文件夹命中：不打开文件，在侧栏里展开并滚过去
+  if (hit.kind === "dir") {
+    if (isMobile()) setDrawer(true)
+    if (sidebar.revealPath?.(hit.path)) return
+    // 树里没有了（刚被改名 / 删掉），别静悄悄地什么也不做
+    await reportError(`没找到文件夹「${hit.name}」，可能刚被改名或删掉了。`, "定位失败")
+    return
+  }
 
   if (hit.path !== currentPath) {
     try {

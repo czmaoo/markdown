@@ -3,8 +3,11 @@ mod git;
 mod sync;
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
@@ -371,23 +374,77 @@ fn read_binary_base64(path: String) -> Result<String, String> {
 // ---------------- 搜索 ----------------
 
 const MAX_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
+/// 正文缓存总量上限。笔记库一般就几 MB，到这里基本不会触发；
+/// 真超了也不报错，超出的文件搜的时候现读，只是慢一点。
+const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// 索引有效期。连续打字期间完全不打盘，隔一会儿再搜才重新 stat 一遍。
+const INDEX_TTL: Duration = Duration::from_secs(2);
+/// 一次最多收多少个文件，和侧栏扫描的上限保持一致
+const MAX_FILES: usize = 4000;
+/// 单次搜索里文件夹命中最多占几条，别让同名文件夹把正文结果挤没了
+const MAX_DIR_HITS: usize = 6;
 
 #[derive(Serialize)]
 pub struct SearchHit {
-    /// 文件绝对路径
+    /// 文件（或文件夹）绝对路径
     path: String,
-    /// 文件名
+    /// 相对工作区的路径，界面上显示这个，比绝对路径短得多
+    rel: String,
+    /// 名字
     name: String,
-    /// 命中行号（1 起）；0 表示是文件名 / 路径命中
+    /// 命中行号（1 起）；0 表示是文件夹名 / 文件名命中
     line: usize,
-    /// 命中的那一行文本（已截断）
+    /// 命中的那一行文本（已截断）；文件夹命中时是相对路径
     text: String,
-    /// "name" 或 "content"
+    /// "dir"（文件夹）/ "name"（文件名）/ "content"（正文）
     kind: String,
 }
 
-fn collect_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth == 0 || out.len() >= 4000 {
+struct IndexedFile {
+    path: PathBuf,
+    name: String,
+    rel: String,
+    /// 小写化的相对路径，匹配全靠它，省得每次搜索重新分配
+    rel_lower: String,
+    size: u64,
+    mtime: Option<SystemTime>,
+    /// 正文。太大的、读不动的、超出缓存预算的都是 None
+    text: Option<String>,
+}
+
+struct IndexedDir {
+    path: PathBuf,
+    name: String,
+    name_lower: String,
+    rel: String,
+}
+
+struct SearchIndex {
+    root: PathBuf,
+    files: Vec<IndexedFile>,
+    dirs: Vec<IndexedDir>,
+    built: Instant,
+}
+
+/// 全局只留一份索引：用户同一时刻只会在当前工作区里搜。
+/// 有了它，"打一个字读一遍全盘" 就变成 "打一个字比一遍内存"。
+static SEARCH_INDEX: Mutex<Option<SearchIndex>> = Mutex::new(None);
+
+struct DiskEntry {
+    path: PathBuf,
+    size: u64,
+    mtime: Option<SystemTime>,
+}
+
+/// 扫一遍目录，同时收文件（带大小 / 修改时间）和文件夹。
+/// 文件夹也要收：只收文件的话，「搜文件夹名」永远搜不到。
+fn walk_search_paths(
+    dir: &Path,
+    depth: usize,
+    files: &mut Vec<DiskEntry>,
+    dirs: &mut Vec<(PathBuf, String)>,
+) {
+    if depth == 0 || files.len() >= MAX_FILES {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -408,7 +465,8 @@ fn collect_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
-            collect_files(&path, depth - 1, out);
+            dirs.push((path.clone(), name));
+            walk_search_paths(&path, depth - 1, files, dirs);
         } else if file_type.is_file() {
             let ext = path
                 .extension()
@@ -416,15 +474,141 @@ fn collect_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
                 .unwrap_or("")
                 .to_lowercase();
             if MD_EXT.contains(&ext.as_str()) {
-                out.push(path);
+                let meta = entry.metadata().ok();
+                files.push(DiskEntry {
+                    path,
+                    size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    mtime: meta.and_then(|m| m.modified().ok()),
+                });
             }
         }
     }
 }
 
-/// 在文件夹里做全文搜索：先匹配文件名，再匹配正文
+/// 拿到当前可用的索引：2 秒内的直接复用，过期则重扫目录、只重读变过的文件。
+///
+/// 这里持锁做磁盘活看着粗暴，但它是**一次搜索**的代价，而且持锁期间别的搜索
+/// 排队等到的是一份刚建好的索引，基本秒回，不会越积越多。
+fn refresh_index(root: &Path) -> std::sync::MutexGuard<'static, Option<SearchIndex>> {
+    let mut guard = SEARCH_INDEX.lock().unwrap_or_else(|e| e.into_inner());
+
+    if let Some(index) = guard.as_ref() {
+        if index.root == root && index.built.elapsed() < INDEX_TTL {
+            return guard;
+        }
+    }
+
+    let mut disk_files = Vec::new();
+    let mut disk_dirs = Vec::new();
+    walk_search_paths(root, 8, &mut disk_files, &mut disk_dirs);
+
+    // 同一个工作区的旧索引可以复用正文，换工作区了就没必要留着
+    let mut reuse: HashMap<PathBuf, IndexedFile> = HashMap::new();
+    if let Some(old) = guard.take() {
+        if old.root == root {
+            for file in old.files {
+                reuse.insert(file.path.clone(), file);
+            }
+        }
+    }
+
+    let mut files = Vec::with_capacity(disk_files.len());
+    let mut cached_bytes = 0usize;
+
+    for entry in disk_files {
+        // 大小和修改时间都没变，就是同一个文件，正文直接接着用
+        let kept = reuse
+            .remove(&entry.path)
+            .filter(|f| f.size == entry.size && f.mtime == entry.mtime);
+
+        let file = match kept {
+            Some(file) => file,
+            None => {
+                let name = entry
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let rel = entry
+                    .path
+                    .strip_prefix(root)
+                    .unwrap_or(entry.path.as_path())
+                    .to_string_lossy()
+                    .to_string();
+
+                let text = if entry.size > MAX_SEARCH_BYTES
+                    || cached_bytes + entry.size as usize > MAX_CACHE_BYTES
+                {
+                    None
+                } else {
+                    fs::read_to_string(&entry.path).ok()
+                };
+
+                IndexedFile {
+                    path: entry.path,
+                    name,
+                    rel_lower: rel.to_lowercase(),
+                    rel,
+                    size: entry.size,
+                    mtime: entry.mtime,
+                    text,
+                }
+            }
+        };
+
+        if let Some(text) = &file.text {
+            cached_bytes += text.len();
+        }
+        files.push(file);
+    }
+
+    let dirs = disk_dirs
+        .into_iter()
+        .map(|(path, name)| {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(path.as_path())
+                .to_string_lossy()
+                .to_string();
+            IndexedDir {
+                name_lower: name.to_lowercase(),
+                name,
+                rel,
+                path,
+            }
+        })
+        .collect();
+
+    *guard = Some(SearchIndex {
+        root: root.to_path_buf(),
+        files,
+        dirs,
+        built: Instant::now(),
+    });
+
+    guard
+}
+
+/// 在文件夹里搜索：先文件夹名，再文件名，最后正文。
+///
+/// 真正的活在 `search_in_folder_blocking` 里；这个 command 必须是 async 的，
+/// 否则同步命令会占着 Tauri 的主线程，用户每敲一个字界面就顿一下。
 #[tauri::command]
-fn search_in_folder(root: String, query: String, limit: Option<usize>) -> Result<Vec<SearchHit>, String> {
+async fn search_in_folder(
+    root: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || search_in_folder_blocking(root, query, limit))
+        .await
+        .map_err(|e| format!("搜索失败: {e}"))?
+}
+
+fn search_in_folder_blocking(
+    root: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Ok(Vec::new());
@@ -436,62 +620,85 @@ fn search_in_folder(root: String, query: String, limit: Option<usize>) -> Result
     }
 
     let limit = limit.unwrap_or(80).clamp(1, 300);
-    let mut files = Vec::new();
-    collect_files(&root_path, 8, &mut files);
+    let index = refresh_index(&root_path);
+    let Some(index) = index.as_ref() else {
+        return Ok(Vec::new());
+    };
 
     let mut hits: Vec<SearchHit> = Vec::new();
 
-    // 1. 文件名 / 相对路径
-    for path in &files {
-        if hits.len() >= limit {
+    // 1. 文件夹名。命中后点一下就能在侧栏定位过去，空文件夹也搜得到
+    for dir in &index.dirs {
+        if hits.len() >= MAX_DIR_HITS.min(limit) {
             break;
         }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let rel = path
-            .strip_prefix(&root_path)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .to_string();
-
-        if rel.to_lowercase().contains(&needle) {
+        if dir.name_lower.contains(&needle) {
             hits.push(SearchHit {
-                path: path.to_string_lossy().to_string(),
-                name,
+                path: dir.path.to_string_lossy().to_string(),
+                rel: dir.rel.clone(),
+                name: dir.name.clone(),
                 line: 0,
-                text: rel,
+                text: dir.rel.clone(),
+                kind: "dir".to_string(),
+            });
+        }
+    }
+
+    // 2. 文件名 / 相对路径。最多占一半名额，剩下的留给正文
+    let name_cap = hits.len() + ((limit - hits.len()) / 2).max(4);
+    for file in &index.files {
+        if hits.len() >= name_cap || hits.len() >= limit {
+            break;
+        }
+        if file.rel_lower.contains(&needle) {
+            hits.push(SearchHit {
+                path: file.path.to_string_lossy().to_string(),
+                rel: file.rel.clone(),
+                name: file.name.clone(),
+                line: 0,
+                text: file.rel.clone(),
                 kind: "name".to_string(),
             });
         }
     }
 
-    // 2. 正文
-    for path in &files {
+    // 3. 正文
+    for file in &index.files {
         if hits.len() >= limit {
             break;
         }
-        if fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_SEARCH_BYTES {
+
+        // 超出缓存预算的文件没驻留正文，这时候现读一次兜底
+        let fallback;
+        let text: &str = match &file.text {
+            Some(text) => text.as_str(),
+            None => {
+                if file.size > MAX_SEARCH_BYTES {
+                    continue;
+                }
+                fallback = match fs::read_to_string(&file.path) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                };
+                fallback.as_str()
+            }
+        };
+
+        // 先整个文件粗筛一遍：绝大多数文件连这个都过不了，省掉逐行小写化
+        if !text.to_lowercase().contains(&needle) {
             continue;
         }
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
 
-        for (index, line) in content.lines().enumerate() {
+        for (index, line) in text.lines().enumerate() {
             if hits.len() >= limit {
                 break;
             }
             if line.to_lowercase().contains(&needle) {
                 let trimmed: String = line.trim().chars().take(160).collect();
                 hits.push(SearchHit {
-                    path: path.to_string_lossy().to_string(),
-                    name: name.clone(),
+                    path: file.path.to_string_lossy().to_string(),
+                    rel: file.rel.clone(),
+                    name: file.name.clone(),
                     line: index + 1,
                     text: trimmed,
                     kind: "content".to_string(),
@@ -752,7 +959,8 @@ mod tests {
         fs::write(root.join("子目录/其他.md"), "第一行\n这里也提到 深度 一下\n").unwrap();
         fs::write(root.join("无关.md"), "nothing here\n").unwrap();
 
-        let all = search_in_folder(root.to_string_lossy().to_string(), "深度".into(), None).unwrap();
+        let all = search_in_folder_blocking(root.to_string_lossy().to_string(), "深度".into(), None)
+            .unwrap();
 
         // 深度工作.md 命中文件名；其他.md 命中正文
         assert_eq!(all.iter().filter(|h| h.kind == "name").count(), 1);
@@ -762,11 +970,20 @@ mod tests {
         assert_eq!(content.line, 2);
         assert!(content.text.contains("深度"));
 
-        let none = search_in_folder(root.to_string_lossy().to_string(), "没有这个词".into(), None).unwrap();
+        // 文件夹名也要能搜到，图标是独立的一条命中
+        let dir_hits = search_in_folder_blocking(root.to_string_lossy().to_string(), "子目录".into(), None)
+            .unwrap();
+        assert_eq!(dir_hits.iter().filter(|h| h.kind == "dir").count(), 1);
+        assert_eq!(dir_hits[0].kind, "dir");
+        assert!(dir_hits[0].path.ends_with("子目录"));
+
+        let none = search_in_folder_blocking(root.to_string_lossy().to_string(), "没有这个词".into(), None)
+            .unwrap();
         assert!(none.is_empty());
 
         // 空查询不做全量扫描
-        let empty = search_in_folder(root.to_string_lossy().to_string(), "   ".into(), None).unwrap();
+        let empty = search_in_folder_blocking(root.to_string_lossy().to_string(), "   ".into(), None)
+            .unwrap();
         assert!(empty.is_empty());
 
         fs::remove_dir_all(&root).ok();
@@ -789,6 +1006,51 @@ mod tests {
         assert_eq!(read_binary_base64(saved).unwrap(), payload);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 搜索性能回归：1000 篇 × 约 4 KB。
+    /// 默认不跑（会造 1000 个临时文件），需要时用
+    /// `cargo test --lib bench_search -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_search() {
+        let root = std::env::temp_dir().join("mojian_search_bench");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("日记/2026")).unwrap();
+
+        for i in 0..1000 {
+            let dir = if i % 2 == 0 {
+                root.clone()
+            } else {
+                root.join("日记/2026")
+            };
+            let mut body = format!("# 笔记 {i}\n\n");
+            for j in 0..60 {
+                body.push_str(&format!("第 {j} 行：今天写了一些东西，用来凑够正常的笔记长度。\n"));
+            }
+            fs::write(dir.join(format!("note-{i}.md")), body).unwrap();
+        }
+
+        let path = root.to_string_lossy().to_string();
+
+        let t = Instant::now();
+        let first = search_in_folder_blocking(path.clone(), "笔记".into(), Some(80)).unwrap();
+        println!("首次建索引:        {:>8.1?}  命中 {}", t.elapsed(), first.len());
+
+        let t = Instant::now();
+        let hot = search_in_folder_blocking(path.clone(), "第 5 行".into(), Some(80)).unwrap();
+        println!("缓存命中:          {:>8.1?}  命中 {}", t.elapsed(), hot.len());
+
+        let t = Instant::now();
+        let dirs = search_in_folder_blocking(path.clone(), "日记".into(), Some(80)).unwrap();
+        println!("搜文件夹名:        {:>8.1?}  命中 {}", t.elapsed(), dirs.len());
+
+        std::thread::sleep(Duration::from_millis(2100));
+        let t = Instant::now();
+        let stale = search_in_folder_blocking(path.clone(), "凑够".into(), Some(80)).unwrap();
+        println!("TTL 过期后重扫:    {:>8.1?}  命中 {}", t.elapsed(), stale.len());
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

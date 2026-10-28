@@ -822,11 +822,20 @@ button:active {
   min-width: 0;
 }
 
+.si-caret {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--faint);
+  flex: none;
+}
+
 .si-name {
   font-size: 13px;
   font-weight: 500;
   color: var(--fg);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .si-meta {

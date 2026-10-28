@@ -616,6 +616,22 @@ export function createSidebar({
       const at = path ? state.flat.findIndex((e) => e.kind === "row" && e.node.path === path) : -1
       if (at >= 0) revealIndex(at)
     },
+    /**
+     * 展开并滚到某个路径，**不动当前选中的文件**。
+     * 全局搜索命中文件夹时用它：命中的是目录，不该把正在编辑的文件高亮弄丢。
+     */
+    revealPath(path) {
+      if (!state.root || !path) return false
+      const trail = findTrail(state.nodes, path)
+      if (!trail) return false
+      for (const dir of trail) state.collapsed.delete(dir)
+      // 目标自己也是文件夹，顺手展开，直接看到里面的内容
+      state.collapsed.delete(path)
+      render()
+      const at = state.flat.findIndex((e) => e.kind === "row" && e.node.path === path)
+      if (at >= 0) revealIndex(at)
+      return true
+    },
     close() {
       state.root = null
       state.nodes = []
