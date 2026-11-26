@@ -10,6 +10,12 @@
 
 > 当前版本 0.1.0，功能仍在迭代，欢迎试用和反馈。
 
+## 下载
+
+前往 [Releases](../../releases) 下载安装包。目前 CI 自动产出 Windows（NSIS）安装包；macOS / Linux 可以按下面的「构建」自行打包。
+
+> 安装包没有代码签名，Windows 首次运行可能弹 SmartScreen，点「更多信息 → 仍要运行」即可。
+
 ## 界面
 
 ![渲染模式](预览-渲染模式.png)
@@ -89,7 +95,7 @@
 
 | 平台 | 状态 |
 | --- | --- |
-| Windows 10 / 11 | 已适配；CI 产出 NSIS 安装包 |
+| Windows 10 / 11 | 已适配；CI 产出 NSIS 安装包并发布到 Releases |
 | macOS | 已适配；产出 `.app` / `.dmg` |
 | Linux | 可构建；需要 WebKitGTK 等系统依赖，CI 暂未覆盖 |
 | iOS / Android | 保留 Tauri 2 移动端构建入口；需要 Xcode / Android Studio，尚未在真机上完整验证 |
@@ -165,7 +171,23 @@ Windows 的 exe 只能在 Windows 上打。仓库里的 [`.github/workflows/buil
 - push 到 `main`
 - 打 `v*` 标签
 
-构建完成后在本次运行的 Artifacts 里下载 `mojian-windows`，解压得到 NSIS 安装包。产物没有代码签名，Windows 首次运行可能弹 SmartScreen，点「更多信息 → 仍要运行」即可。需要 macOS 包时把 workflow 里被注释的 `macos` job 打开。
+**推 `v*` 标签会自动创建 GitHub Release，并把 NSIS 安装包上传到该 Release 的 Assets**；手动触发和 push 到 `main` 只在 Actions 的 Artifacts 里留产物，不会发版。
+
+发布一个版本：
+
+1. 把 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处版本号改成同一个值，提交并推送。
+2. 打标签并推送：
+
+   ```bash
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+3. Actions 跑完后，仓库的 Releases 页面会出现 `v0.1.0`，Assets 里有 `Mojian_0.1.0_x64-setup.exe`，其他人可以直接下载安装。
+
+没有本地 git 也可以在 GitHub 网页上操作：Releases → **Draft a new release** → 创建并发布 `v0.1.0` 标签，标签推送后会触发 workflow，安装包会自动补进这个 Release。
+
+需要 macOS 包时，把 workflow 里被注释的 `macos` job 打开；macOS 产物未签名 / 未公证，首次打开需要在「系统设置 → 隐私与安全性」里允许。
 
 ### 移动端
 

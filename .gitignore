@@ -4,6 +4,10 @@ src-tauri/target/
 src-tauri/gen/
 .DS_Store
 *.log
+
+# 本地 IDE 配置和截图目录，不进仓库
+.idea/
+.screenshots/
 # 开发期预览截图不入库，README 引用到的几张除外
 预览-*.png
 !预览-渲染模式.png

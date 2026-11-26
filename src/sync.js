@@ -561,7 +561,7 @@ export function createAccountSync({ getRoot, onChange, onUpdate }) {
     field.appendChild(el("span", "git-field-label", "仓库（owner/repo）"))
     const input = document.createElement("input")
     input.type = "text"
-    input.placeholder = "chenyexiang/notes"
+    input.placeholder = "yourname/notes"
     input.value = state.query
     input.addEventListener("input", () => {
       state.query = input.value
@@ -577,7 +577,7 @@ export function createAccountSync({ getRoot, onChange, onUpdate }) {
       const raw = state.query.trim().replace(/^https?:\/\/[^/]+\//, "").replace(/\.git$/, "")
       const [owner, repo] = raw.split("/")
       if (!owner || !repo) {
-        state.error = "要写成 owner/repo，比如 chenyexiang/notes"
+        state.error = "要写成 owner/repo，比如 yourname/notes"
         render()
         return
       }
