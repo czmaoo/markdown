@@ -4,4 +4,12 @@ src-tauri/target/
 src-tauri/gen/
 .DS_Store
 *.log
+# 开发期预览截图不入库，README 引用到的几张除外
 预览-*.png
+!预览-渲染模式.png
+!预览-文件树.png
+!预览-全局搜索.png
+!预览-表格.png
+!预览-源码模式.png
+!预览-粘贴图片.png
+!预览-说明.png

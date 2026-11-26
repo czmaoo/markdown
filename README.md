@@ -1,353 +1,255 @@
-# 墨笺 · 跨平台版
+# 墨笺 · Mojian
 
-一套代码覆盖 **Windows / macOS / iOS / Android** 的 Markdown 编辑器。
-桌面端不打包 Chromium（对比 Typora / horseMD 的 Electron），直接用系统 WebView，壳子是 Rust 写的 Tauri 2。
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563)
+![tauri](https://img.shields.io/badge/Tauri-2-24C8DB)
+![codemirror](https://img.shields.io/badge/CodeMirror-6-D97757)
 
-## macOS 实测数据（2026-10-22，M 系列 / macOS 26）
+墨笺是一个轻量的跨平台 Markdown 编辑器。它把 Markdown 当纸来写：标题、列表、表格、图片在正文里直接排版好，语法标记默认隐藏；需要看原文时，一键切回源码。
 
-| 指标 | 墨笺 Tauri 版 | 对比 |
-| --- | --- | --- |
-| 安装包 | **3.5 MB**（.app）/ 2.1 MB（.dmg） | Typora 约 200 MB |
-| 主进程 | 27 MB | — |
-| WebContent 进程 | 98 MB | — |
-| **合计常驻** | **约 125 MB** | Typora 200–500 MB；原生 Swift 版 47 MB |
-| 冷启动 | 约 0.3 秒 | Typora 1–3 秒 |
+桌面端使用 **Tauri 2 + 系统 WebView**，文本引擎是 **CodeMirror 6**，Markdown 渲染是一套自己写的装饰器。不内置浏览器内核，安装包通常在几 MB 量级。
 
-> 结论：比 Electron 轻一半以上，但**打不过纯原生**。WebView 那一层（WebContent 98 MB）是省不掉的税，
-> 换来的是三端一套代码。如果哪天只做 macOS，原生版仍然是更好的选择。
+> 当前版本 0.1.0，功能仍在迭代，欢迎试用和反馈。
 
----
+## 界面
 
-## 现在能跑什么
+![渲染模式](预览-渲染模式.png)
 
-```bash
-cd cross
-npm install
+| 文件树 | 全局搜索 |
+| :---: | :---: |
+| ![文件树](预览-文件树.png) | ![全局搜索](预览-全局搜索.png) |
 
-npm run dev        # 浏览器里看效果（http://127.0.0.1:5199）
-npm run build      # 产出 dist/，这就是 WebView 里跑的静态资源
-```
+| 表格渲染 | 源码模式 |
+| :---: | :---: |
+| ![表格](预览-表格.png) | ![源码模式](预览-源码模式.png) |
 
-桌面 / 手机端需要各自的工具链，见下一节。
+| 图片渲染 | 说明与快捷键 |
+| :---: | :---: |
+| ![图片渲染](预览-粘贴图片.png) | ![说明与快捷键](预览-说明.png) |
 
----
+## 特性
 
-## 技术选型
+### 写作
 
-| 层 | 选择 | 为什么 |
-| --- | --- | --- |
-| 应用外壳 | **Tauri 2** | 系统 WebView + Rust 后端；内存约为 Electron 的 1/3，包体 3–15 MB；官方支持 iOS/Android |
-| 文本引擎 | **CodeMirror 6** | 光标、输入法、撤销重做、大文档视口裁剪全交给它。自己写 contenteditable 在中文输入法下会出大事 |
-| Markdown 渲染 | **自己写**（`src/markdown.js`，约 400 行） | 10 条正则 → 装饰器，和 Swift 原生版完全同一套规则 |
-| 构建 | Vite | 构建产物 313 KB（gzip 102 KB），零额外运行时 |
+- **实时排版**：标题、加粗、斜体、删除线、行内代码、链接、引用、有序 / 无序列表、任务列表、代码块、分割线、表格。
+- **语法标记始终隐藏**：光标点进正文也不会冒出 `#`、`**`、`-`；要看原文就点右下角「源码」或按 `⌘/` / `Ctrl+/`。
+- **表格**：标准 `| a | b |` 写法会渲染成带表头、边框和对齐方式的表格。渲染态是只读的，改表格切到源码模式；单元格里支持行内代码、加粗、删除线和链接，不支持单元格内换行与嵌套表格。
+- **任务列表**：方框可以直接点击勾选。
+- **图片**：`⌘V` 粘贴截图、把图片拖进编辑区，或用格式栏选择图片，都会存到文档同级的 `assets/` 目录，以时间戳命名，并插入 `![](assets/xxx.png)`。独占一行的图片渲染成真图，行内图片保持链接形态。文档还没保存时会提示先保存。
+- **链接**：按住 `⌘` / `Ctrl` 点击超链接或裸网址，用系统默认浏览器打开。
+- **输入习惯**：回车自动延续列表（有序列表自动递增），空项回车退出列表；`Tab` 插入四个空格；`⌥↑` / `⌥↓`（Windows 为 `Alt+↑` / `Alt+↓`）整行移动。
+- **阅读体验**：主题「跟随 / 浅色 / 深色」三态，正文字号 12–26 可调，状态栏显示字数（中文按字 + 英文按词）。
+- **窄屏布局**：窗口变窄时文件树收进左侧抽屉，标签栏上方出现 14 个格式按钮；哪些按钮常驻可以在「⋯」里自选。
 
-> 为什么不用 horseMD 的 Milkdown / ProseMirror：那套东西有自己的文档模型和 schema，包体 1 MB+，
-> 二次改造要顺着它的规则走。CM6 只当"文本引擎"用，语法、样式、交互全在自己手里——
-> 相当于把 Swift 版里的 `NSTextView` 换成了 `EditorView`，`MarkdownHighlighter` 换成了装饰器。
+### 文件与工作区
 
----
+- **单文件 / 文件夹**：支持 `.md`、`.markdown`、`.mdown`、`.txt`。打开文件夹后左侧递归扫描（最多 6 层），跳过隐藏目录和 `.git`、`node_modules`、`target`、`dist` 等目录。
+- **多标签页**：同一个文件只会开一个标签；未保存的标签带圆点；中键关闭；右键可以关闭其他 / 左侧 / 右侧标签；`⌃Tab` 循环切换。
+- **文件管理**：文件树右键新建文件 / 文件夹、重命名、删除到系统废纸篓、在访达 / 资源管理器中显示。
+- **工作区**：一个文件夹 = 一个工作区 + 一套标签页会话 + 一份同步配置。工作笔记和生活笔记可以各用各的目录和仓库，切换时未保存的草稿留在各自工作区，切回来还在。
+- **会话恢复**：退出再打开，自动恢复上次的工作区、标签页和未保存正文；文件被删除或移动时会安静跳过，不阻塞启动。
+- **草稿**：正文停止输入约 0.5 秒后写入 localStorage。草稿不等于保存，磁盘上的文件不会被悄悄改动。
+- **关闭保护**：有未保存修改时拦截关闭；批量关标签只确认一次。
 
-## 目录结构
+### 搜索
 
-```
-cross/
-├── index.html              外壳：顶栏 / 编辑区 / 状态栏
-├── src/
-│   ├── main.js             应用逻辑：文件读写、草稿、主题、状态栏
-│   ├── editor.js           CodeMirror 装配 + 编辑命令（加粗、标题、列表续行）
-│   ├── markdown.js         ← 渲染内核，语法规则都在这里
-│   ├── sidebar.js          文件夹树
-│   ├── search.js           全局搜索面板（⌘⇧F）
-│   ├── help.js             说明弹窗：快捷键 / 语法速查 / 使用提示
-│   ├── git.js              版本同步面板（同步方式选择 / 账号同步 / git / 克隆）
-│   ├── sync.js             账号同步：登录、选仓库、拉取 / 推送
-│   ├── workspaces.js       工作区切换菜单
-│   ├── welcome.js          首次打开的示例文档
-│   └── style.css           纸感配色、深浅色变量、各类 md-* 样式
-├── src-tauri/
-│   ├── Cargo.toml          Rust 依赖与 release 优化（opt-level="s" + lto + strip）
-│   ├── tauri.conf.json     窗口、构建命令、图标
-│   ├── capabilities/       权限清单（默认只开 core:default）
-│   ├── icons/              桌面图标（含 Windows .ico）
-│   └── src/{main,lib}.rs   入口 + 读/写文件命令
-│   └── src/git.rs          git 同步：调系统 git，不引 libgit2
-│   └── src/sync.rs         账号同步：三方比对、快照、OAuth 流程
-│   └── src/api.rs          GitHub / Gitee 的 HTTP 客户端
-└── dist/                   构建产物（git 忽略）
-```
+- **文件内查找** `⌘F` / `Ctrl+F`：CodeMirror 搜索面板，支持下一个 / 上一个、正则、区分大小写和替换。
+- **跨文件搜索** `⇧⌘F` / `Ctrl+Shift+F`：先匹配文件夹名和文件名，再扫描正文；结果显示命中行，`↑` `↓` 选择，回车跳转并选中关键词。
+- **跳到指定行** `⌘⌥G` / `Ctrl+Alt+G`。
+- 跨文件搜索会缓存索引 2 秒，连续输入时只在内存里比对；单次最多索引 4000 个文件，正文缓存上限 32 MB。
 
----
+### 同步
 
-## 桌面端 / 移动端
-
-macOS 已跑通；Windows 和移动端还需要各自的工具链。
-
-```bash
-# 1. 装 Rust（桌面端必须，已装好可跳过）
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# 2. 桌面开发 / 打包
-npm run desktop          # 开发模式，热更新，弹出一个真窗口
-npm run desktop:build    # 出 Mojian.app（约 3.5 MB）
-npm run desktop:dmg      # 再包一层 dmg
-
-# 3. 移动端（还需 Xcode 或 Android Studio）
-npx tauri ios init && npm run ios
-npx tauri android init && npm run android
-```
-
-## 出 Windows 安装包（GitHub Actions）
-
-Windows 的 exe 只能在 Windows 上打，所以借 GitHub 的免费 runner。配置已经写在
-`.github/workflows/build.yml` 里了。
-
-**前提：仓库根目录必须是 `cross/` 这个目录本身。**
-
-```bash
-cd cross
-git init
-git add .
-git commit -m "init"
-git branch -M main
-git remote add origin https://github.com/<你的账号>/<仓库名>.git
-git push -u origin main
-```
-
-然后：
-
-1. 打开仓库 → **Actions** → 左侧选 `build` → 右侧 **Run workflow**
-2. 等 3–5 分钟，进这次运行，页面最底部 **Artifacts** 下载 `mojian-windows`
-3. 解压得到 `Mojian_0.1.0_x64-setup.exe`
-
-也可以打 tag 自动触发：
-
-```bash
-git tag v0.1.0 && git push --tags
-```
-
-> 没买代码签名，Windows 首次运行会弹 SmartScreen「Windows 已保护你的电脑」，
-> 点「更多信息 → 仍要运行」即可。要去掉这个提示得买签名证书（约 3000 元/年）。
-
-> 如果你把整个「Markdown编辑器」目录当仓库根，workflow 里每一步都要加
-> `working-directory: cross`，artifact 路径也要改成 `cross/src-tauri/...`。
-
-### macOS 上踩到的坑
-
-- `tauri build` 自带的 dmg 打包脚本在 macOS 26 上会挂（`bundle_dmg.sh` 解析 hdiutil 输出出错）。
-  `.app` 本身没问题，所以 `desktop:build` 固定用 `--bundles app`，dmg 用 `hdiutil` 手动打。
-- 项目路径里有中文（`Markdown编辑器`）会让某些 shell 脚本出问题，正式发版建议放在纯 ASCII 路径下构建。
-- `open -a Mojian.app --args <目录>` **不会把参数传进来**（LaunchServices 丢掉 argv）。想让应用启动即打开某个目录，
-  直接跑二进制：`Mojian.app/Contents/MacOS/mojian ~/笔记`。正常双击启动会恢复上次打开的文件夹。
-
-### 验证状态
-
-| 项 | 状态 |
-| --- | --- |
-| 浏览器渲染 / 编辑器内核 | ✅ 截图逐屏核对 |
-| macOS 窗口启动 | ✅ 标题「未命名.md — 墨笺」，1000×760 |
-| 权限清单被 Rust 接受 | ✅ 编译通过（Tauri 会在构建期校验权限标识符） |
-| `setTitle` 生效 | ✅ 窗口标题随文件变化 |
-| 原生文件对话框 | ⏳ 需要用鼠标点一下确认（编译已通过，插件已注册） |
-| Windows / iOS / Android | ⏳ 未构建，缺工具链 |
-
-- Windows 安装包必须在 Windows 上打（或用 GitHub Actions 的 `windows-latest`）
-- iOS 上架需要 Apple Developer 账号（99 美元/年）
-- Android 上架 Google Play 一次性 25 美元；国内商店还需要软件著作权
-
----
-
-## 已实现
-
-- 标题 / 加粗 / 斜体 / 行内代码 / 删除线 / 链接 / 引用 / 列表 / 任务列表 / 代码块 / 分割线 的实时排版
-- **语法标记始终隐藏**：点进文字里也不会冒出 `#`、`**` 这类源码，看到的就是排好版的样子
-- **表格渲染**：`| a | b |` 会渲染成真正的表格（表头底色、边框、`:` 对齐）；渲染模式下表格是只读的，
-  点它不会跳转，要改就点右下角「源码」
-- **图片粘贴**：⌘V 粘截图（或把图片拖进编辑区），自动存到文档同级 `assets/` 并以时间戳命名，
-  插入 `![](assets/xxx.png)` 并直接渲染成真图；独占一行的 `![]()` 才会渲染，行内图片保持链接形态
-- **文件内查找** ⌘F（CodeMirror 面板，已中文化）：下一个 ⌘G、上一个 ⇧⌘G，支持正则 / 区分大小写 / 替换
-- **全局搜索** ⌘⇧F：先匹配文件名和相对路径，再扫正文，结果显示命中行，↑↓ 选择、回车跳转并选中关键词
-- **右下角「源码」按钮**（或 ⌘/）随时切回 Markdown 原文，纯等宽文本、无任何装饰
-- 无序列表渲染成圆点、任务列表渲染成可点击的复选框、分割线渲染成真横线
-- 回车自动延续列表（含有序列表自动递增），空项回车退出列表；Tab 插入四空格
-- ⌘B / ⌘I / ⌘E / ⌘K、⌘1–3 设标题、⌘0 回正文
-- 深浅色跟随系统，也可以手动切「跟随 / 浅色 / 深色」并记住选择
-- 草稿自动存 localStorage，刷新不丢
-- **桌面端原生文件对话框**：打开 / 保存 / 另存为（⇧⌘S），窗口标题跟随文件名
-- **文件夹模式**：打开一个文件夹，左侧递归列出所有 `.md`，点一下直接切换；切换前会拦未保存的修改；
-  下次启动自动恢复上次打开的文件夹（Rust 侧 `list_markdown_tree`，跳过 `.git` / `node_modules` 等，最多 6 层）
-- **会话恢复**：关掉再开，自动回到上次打开的文件夹和文件；未保存的修改会作为「有改动」恢复（标题带 •），
-  文件被删或移动时安静降级，不会崩
-- **手机格式栏**：窄屏时标签栏上方多一排按钮，末尾的「⋯」能挑哪些按钮常驻（选择存 `mojian:fmtbar`）。
-  全集 14 个：加粗 / 斜体 / 删除线 / 行内代码 / 链接 / 图片 / 标题 / 无序列表 / 有序列表 /
-  待办 / 引用 / 代码块 / 分割线 / 表格。桌面端不显示（有快捷键）
-- **正文字号可调**：状态栏「Aa」− / ＋ 逐格改（12–26px），「恢复默认」跟着断点走
-  （桌面 16、窄屏 17）。字号是 `--editor-font` 变量，CodeMirror 主题直接引用它，改一处全篇生效
-- **窄屏 / 手机布局**：窗口宽度 ≤ 720px 时文件树收成左侧抽屉（顶栏三条杠开合，选完文件自动收起），
-  顶栏只剩「☰ · 文件名 · 打开 · 保存 · 说明」，正文放大到 15px、行距 1.95，
-  文件树行高从 26px 换成 44px（虚拟滚动按同一个值算，CSS 变量和 `ROW_H` 必须一起改）
-- **工作区**：一个文件夹 = 一套笔记 + 一份标签页会话 + 一个 git 仓库，顶栏或侧边栏标题点开就切；
-  工作笔记和生活笔记可以各用各的仓库，切换时标签页和未保存的草稿都跟着走
-- **两种同步方式**：账号同步（GitHub / Gitee OAuth 或令牌，**不用装 git**，移动端可用）
-  和 git 仓库（调系统 git，支持真正的三方合并），按工作区二选一
-- **版本同步**：状态栏「同步」一顿点就完事；账号同步推送时把所有改动合成一个提交，
-  两边都改过的文件会停下来列出来，不会替你选
-- **关闭前确认**：有未保存修改时拦下关闭动作
-- 浏览器里退化为文件选择 + 下载，方便不起 Tauri 也能开发
-
-## 工作区
-
-一个工作区 = **一个文件夹 + 一套标签页 + 它自己的 git 仓库**。工作上的笔记和生活上的笔记
-各放一个文件夹，就各有各的仓库，随时切换，互不干扰。
-
-- 顶栏左边的「文件夹名 ▾」或者侧边栏标题，点开就是工作区列表
-- 点一下就切过去；列表里那一项右边会出现 ×（只从列表移除，文件夹和文件一根汗毛都不动）
-- 菜单底部「打开文件夹…」把新目录加成工作区（⌘⇧O 同效）
-
-切换时会**把当前标签栏存进旧工作区的会话，再恢复目标工作区上次那几个标签页**。
-所以没保存的草稿也跟着留在原来的工作区里，切回去还在——不需要在切换时弹一堆「是否保存」。
-
-工作区列表存在 localStorage（`mojian:workspaces`），会话按工作区分槽
-（`mojian:session:<编码后的路径>`）。老版本只有一个 `mojian:folder` 的，启动时会自动
-迁移成一个工作区，并把它原来的标签页会话一并接过去。
-
-> 为什么不用「把两个文件夹塞进同一个窗口的树里」：git 仓库是按目录边界算的，
-> 树根跨了两个仓库，状态栏那个同步按钮就没法回答"我现在在同步哪个仓库"。
-
-## 同步到 GitHub / Gitee
-
-右下角状态栏的「同步」把整个文件夹同步到 GitHub / Gitee。
-第一次点开会让你选一种方式，选完按工作区记住，之后随时能在面板里换：
+状态栏右下角的「同步」把当前工作区同步到 GitHub / Gitee。第一次使用时选择一种方式，之后按工作区记住：
 
 | | 账号同步 | git 仓库 |
 | --- | --- | --- |
-| 要装 git 吗 | **不用** | 要 |
-| 登录 | GitHub / Gitee 账号授权 | SSH 密钥或凭据助手 |
-| 移动端 | 能用 | 用不了（手机上没有 git） |
-| 冲突处理 | 检测到就停手，让你自己定 | `pull --rebase`，能自动合的部分自动合 |
-| 适合 | 笔记 + 图片这种量级 | 仓库大、多人改、需要真正的合并 |
+| 需要安装 git | 不需要 | 需要 |
+| 登录方式 | GitHub / Gitee 账号授权，或用访问令牌 | SSH 密钥或系统凭据 |
+| 移动端 | 可用 | 不可用 |
+| 冲突处理 | 检测到两边都改过就停手，列出文件由你决定 | `pull --rebase`，能自动合并的先合并 |
+| 适合 | 笔记 + 图片这种量级 | 仓库较大、多人修改、需要完整合并能力 |
 
-### 账号同步
+**账号同步**直接调用 GitHub / Gitee 的 HTTP API：
 
-**登录**：面板里点「登录 GitHub」/「登录 Gitee」，跟着浏览器走完授权就行。
-GitHub 用的是设备码（比回调地址省事，桌面和手机都能用）；Gitee 走 OAuth 回调，
-墨笺会在本机起一个一次性回调服务接住 code。
+- GitHub 使用设备码登录，Gitee 使用 OAuth 回调（本机一次性回调服务），也支持粘贴 Personal Access Token。
+- 可以输入 `owner/repo`，也可以浏览自己的仓库列表；还能直接创建空仓库。
+- 推送时把所有改动合成一个提交。
+- 用「本地文件 / 远端文件 / 上次同步快照」三方比对：只有一边改了就直接同步，两边都改过就停下来列给你。快照存在应用配置目录，不写进笔记文件夹。
+- 凭据也存在应用配置目录，不随笔记同步出去。
 
-**选仓库**：登录后可以输入 `owner/repo`，也可以点「浏览我的仓库」从列表里挑。
+**git 仓库**直接调用系统 git，复用你已经配好的 SSH 密钥和凭据助手：
 
-**日常**：「拉取」「推送」两个按钮。推送时会把所有改动合成**一个提交**，不是每个文件一个。
+- 远端固定为 `github` / `gitee`，`github` 是主远端；只从主远端拉取，避免两条历史线。
+- 日常同步 = 保存所有未保存标签页 → 提交 → `pull --rebase` → 推送。
+- 两边改了同一处时中止 rebase 并回滚到同步前，列出冲突文件，不会把仓库卡在 rebase 状态。
+- 换电脑时可以「在新电脑上克隆一份」。
+- 所有 git 子进程都设置 `GIT_TERMINAL_PROMPT=0`，避免 GUI 进程卡在等密码。
 
-**三份数据比对**：本地文件、远端文件、上次同步时的快照。判断规则很直白——
-本地改了远端没改就传上去，远端改了本地没改就拉下来，**两边都改过就停手**
-（列出文件名，让你自己留下想要的那份），本地删了远端也跟着删，远端删了本地也跟着删。
-快照存在应用配置目录里，不写进笔记文件夹。
+### 平台
 
-**要让 OAuth 真正可用，得先注册应用**（作者一次性配置，**不需要手写文件**）：
+| 平台 | 状态 |
+| --- | --- |
+| Windows 10 / 11 | 已适配；CI 产出 NSIS 安装包 |
+| macOS | 已适配；产出 `.app` / `.dmg` |
+| Linux | 可构建；需要 WebKitGTK 等系统依赖，CI 暂未覆盖 |
+| iOS / Android | 保留 Tauri 2 移动端构建入口；需要 Xcode / Android Studio，尚未在真机上完整验证 |
 
-1. 面板里点「登录 GitHub」，会直接弹出配置引导（因为没配过）
-2. 点「打开 GitHub 创建页」→ Application name 随便填，**勾上 Enable Device Flow** → Register
-3. 把 Client ID 粘回面板 →「保存并登录」
+## 快捷键
 
-Gitee 同理，只是多一个 Client Secret，回调地址固定填 `http://127.0.0.1:45678/callback`。
+macOS 下 `⌘` 对应 Windows / Linux 的 `Ctrl`，`⇧` 对应 `Shift`，`⌥` 对应 `Alt`。
 
-配置存在应用配置目录的 `oauth.json`（macOS 是
-`~/Library/Application Support/com.mojian.editor/oauth.json`），只在本机，
-不会跟着笔记同步出去。想手动编辑也可以：
+| 操作 | macOS | Windows / Linux |
+| --- | --- | --- |
+| 新建标签页 | `⌘N` / `⌘T` | `Ctrl+N` / `Ctrl+T` |
+| 打开文件 | `⌘O` | `Ctrl+O` |
+| 打开文件夹 | `⇧⌘O` | `Ctrl+Shift+O` |
+| 保存 / 另存为 | `⌘S` / `⇧⌘S` | `Ctrl+S` / `Ctrl+Shift+S` |
+| 关闭标签页 | `⌘W` | `Ctrl+W` |
+| 切换标签页 | `⌃Tab` / `⌃⇧Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| 加粗 / 斜体 / 行内代码 | `⌘B` / `⌘I` / `⌘E` | `Ctrl+B` / `Ctrl+I` / `Ctrl+E` |
+| 删除线 | `⌥⇧5` | `Alt+Shift+5` |
+| 一级 / 二级 / 三级标题 | `⌘1` / `⌘2` / `⌘3` | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` |
+| 正文（清除标题） | `⌘0` | `Ctrl+0` |
+| 整行上移 / 下移 | `⌥↑` / `⌥↓` | `Alt+↑` / `Alt+↓` |
+| 删除整行 | `⇧⌘K` | `Ctrl+Shift+K` |
+| 文件内查找 | `⌘F` | `Ctrl+F` |
+| 下一个 / 上一个 | `⌘G` / `⇧⌘G` | `Ctrl+G` / `Ctrl+Shift+G` |
+| 跨文件搜索 | `⇧⌘F` | `Ctrl+Shift+F` |
+| 跳到指定行 | `⌘⌥G` | `Ctrl+Alt+G` |
+| 渲染 / 源码切换 | `⌘/` | `Ctrl+/` |
+| 打开说明 | `⌘?` | `Ctrl+?` |
 
-```json
-{
-  "github_client_id": "Iv1.xxxxxxxx",
-  "gitee_client_id": "xxxxxxxx",
-  "gitee_client_secret": "xxxxxxxx",
-  "gitee_redirect": "http://127.0.0.1:45678/callback"
-}
+## 快速开始
+
+### 环境
+
+- Node.js 20 以上（建议 22 LTS）
+- Rust stable（`rustup` 安装，1.77 以上）——只在跑桌面端时需要
+- macOS：Xcode Command Line Tools（`xcode-select --install`）
+- Windows：Microsoft C++ Build Tools（勾选「使用 C++ 的桌面开发」）和 WebView2 Runtime（Windows 11 通常自带）
+- Linux：参考 [Tauri 2 的 Linux 依赖说明](https://v2.tauri.app/start/prerequisites/) 安装 WebKitGTK 等系统包
+
+### 跑起来
+
+```bash
+npm install
+
+# 浏览器里开发、调样式
+npm run dev            # http://127.0.0.1:5199
+
+# 桌面窗口（需要 Rust）
+npm run desktop
 ```
 
-也可以用环境变量 `MOJIAN_GITHUB_CLIENT_ID` / `MOJIAN_GITEE_CLIENT_ID` /
-`MOJIAN_GITEE_CLIENT_SECRET` 覆盖，调试时方便。
+浏览器模式没有本地文件系统能力：打开文件退化为文件选择 + 下载，图片以内联 data URL 显示。调界面和渲染够用，完整的文件读写、文件夹树和同步需要跑桌面端。
 
-**没配 OAuth 也能用**：面板里有「改用访问令牌登录」，粘一个 Personal Access Token
-（GitHub 勾 `repo`，Gitee 勾 `projects`）就行。令牌和授权都存在配置目录的
-`credentials.json`，文件权限 600。
+### 构建
 
-### git 仓库
+```bash
+npm run build                     # 前端产物 dist/
 
-选 git 方式后，面板会把整个文件夹当成一个 git 仓库，笔记和图片一起传。
+npm run desktop:build             # macOS：.app
+npm run desktop:dmg               # macOS：.dmg（调用 hdiutil）
 
-**前提：这台电脑上得装 git。** 同步是直接调系统 git 的（理由见下面「几个实现决定」），
-没装就用不了——面板会说明原因，而且一开始就会推荐你用账号同步。
-macOS 一般自带（首次 `git --version` 会引导装「命令行开发者工具」）；
-Windows 需要自己去 git-scm.com 装。找 git 的时候不只看 PATH，还会试
-`/opt/homebrew/bin`、`/usr/local/bin`、`C:\Program Files\Git` 这些常见位置——
-从 Finder 启动的 GUI 进程只拿到最小 PATH，光靠 PATH 会漏掉 Homebrew 装的那份。
+npx tauri build --bundles nsis    # Windows：NSIS 安装包
+npx tauri build                   # Linux：按本机依赖产出 deb / rpm / AppImage
+```
 
-**第一次（这台电脑上已经有笔记）**
+macOS 的 `.app` 已经可用，dmg 打包脚本在部分新版 macOS 上可能受系统自带 `bundle_dmg.sh` 影响，所以 `desktop:dmg` 直接用 `hdiutil` 手工打包。
 
-1. 先在 GitHub / Gitee 建一个**空仓库**——别勾「初始化 README」，本地已经有内容了
-2. 墨笺里打开笔记文件夹 → 点右下角「未同步」
-3. 填仓库地址（GitHub / Gitee 各一个，也可以只填一个）→「创建仓库并同步」
+### Windows 安装包与 CI
 
-SSH 地址（`git@github.com:用户名/笔记.git`）最省事，配好密钥就不用每次输密码。
-HTTPS 地址也行，但第一次要在终端 `git push` 一次，把凭据存进系统钥匙串——
-GUI 进程没有终端，遇到要输密码只会失败。**操作失败时面板会原样显示 git 的报错**，
-照着提示在终端跑一次通常就好了（SSH 密钥没配、仓库不存在、网络不通都会分开提示）。
+Windows 的 exe 只能在 Windows 上打。仓库里的 [`.github/workflows/build.yml`](.github/workflows/build.yml) 已经配好：
 
-**换台电脑**
+- 手动触发（Actions → build → Run workflow）
+- push 到 `main`
+- 打 `v*` 标签
 
-点「同步」→「在新电脑上克隆一份」，填地址、选保存位置，拉下来的文件夹会自动打开。
+构建完成后在本次运行的 Artifacts 里下载 `mojian-windows`，解压得到 NSIS 安装包。产物没有代码签名，Windows 首次运行可能弹 SmartScreen，点「更多信息 → 仍要运行」即可。需要 macOS 包时把 workflow 里被注释的 `macos` job 打开。
 
-**日常**
+### 移动端
 
-点一下「同步」＝ 保存所有未保存的标签页 → 提交 → `pull --rebase` → 推送到两个远端。
-面板里能看到待提交的文件、领先 / 落后几个提交、最近一次提交。
+```bash
+npx tauri ios init
+npm run ios
 
-拉取之后如果远端有新内容，没改动的标签页会自动重新读盘；**有未保存改动的标签页绝不动**，
-避免把人正在写的东西覆盖掉。
+npx tauri android init
+npm run android
+```
 
-**冲突**
+需要 Xcode 或 Android Studio。移动端目前只做到「能构建」，软键盘、安全区域和手势还没有专门打磨。
 
-两边改了同一处时不做自动合并：中止 rebase、回滚到同步前，并列出冲突文件。
-仓库不会卡在 rebase 状态里，本地内容也不会被覆盖，去终端或者别的工具解决完再同步就行。
+## 项目结构
 
-**几个实现决定**
+```text
+.
+├── index.html                  应用外壳：顶栏、编辑区、标签栏、状态栏
+├── src/
+│   ├── main.js                 应用逻辑：标签页、工作区、文件读写、会话、主题、字号
+│   ├── editor.js               CodeMirror 装配、编辑命令、图片粘贴 / 拖入、链接点击
+│   ├── markdown.js             渲染内核：行级 / 行内规则、表格和图片块
+│   ├── sidebar.js              文件树、右键菜单、重命名
+│   ├── search.js               跨文件搜索面板
+│   ├── formatbar.js            窄屏格式栏
+│   ├── workspaces.js           工作区菜单
+│   ├── sync.js                 账号同步界面与流程
+│   ├── git.js                  git 仓库同步界面与流程
+│   ├── help.js                 快捷键 / 语法 / 使用提示
+│   ├── welcome.js              首次打开的示例文档
+│   └── style.css               纸感配色、深浅色变量、各类 md-* 样式
+├── src-tauri/
+│   ├── src/main.rs             入口
+│   ├── src/lib.rs              文件命令、目录扫描、全局搜索、原生菜单
+│   ├── src/git.rs              git 同步实现
+│   ├── src/sync.rs             账号同步：三方比对、快照、OAuth
+│   ├── src/api.rs              GitHub / Gitee HTTP 客户端
+│   ├── capabilities/           权限清单
+│   ├── icons/                  应用图标
+│   └── tauri.conf.json         窗口、构建、打包配置
+├── .github/workflows/build.yml Windows 安装包 CI
+├── package.json
+└── vite.config.js
+```
 
-- 直接调系统 git（`git.rs`），不引 libgit2：省 1–2 MB，SSH 密钥和凭据助手直接复用用户已经配好的
-- 远端固定叫 `github` / `gitee`，`github` 是主远端；**只从主远端拉取**，两个都拉会变成两条历史线
-- 所有调用都设 `GIT_TERMINAL_PROMPT=0`，避免 GUI 进程卡在等密码
-- 单元测试覆盖了解析、双远端推送、跨机拉取、冲突回滚、远端已有 README 等场景（`cargo test --lib git::`）
+## 实现说明
 
-## 权限说明
+**编辑器里始终是 Markdown 原文。** 渲染不生成 HTML 文档模型，而是用一组正则找出语法区间，给 CodeMirror 挂 Decoration：该藏的标记换成空 widget，该有的样式挂到行或文字上；表格和独占一行的图片是块级 widget。源码模式只是把装饰关掉，两种模式共享同一份文本和撤销历史，不存在 HTML 与 Markdown 来回转换。
 
-`src-tauri/capabilities/default.json` 里只开了四项：
+**文本引擎只做文本引擎。** CodeMirror 6 负责光标、输入法、撤销重做、大文档视口裁剪和查找面板；标题层级、列表圆点、任务框、表格样式全部由 `markdown.js` 控制，规则集中，改起来不用顺着框架的文档模型走。
 
-| 权限 | 用途 |
-| --- | --- |
-| `core:default` | 窗口、事件等基础能力 |
-| `core:window:allow-set-title` | 标题栏显示文件名 |
-| `core:window:allow-destroy` | 确认放弃修改后真正关闭窗口 |
-| `dialog:default` | 原生打开 / 保存 / 提示框 |
+**标签页按工作区保存。** 会话存在 localStorage：已保存的文件只存路径，下次从磁盘读；未保存的正文连文本一起存。切换工作区不弹「是否保存」，旧工作区的脏标签留在自己的会话里。同步拉取后只重读没有本地改动的标签页，脏标签绝不被覆盖。
 
-文件读写走的是自建的 Rust 命令（`read_text_file` / `write_text_file`），**没有开放 `fs` 插件权限**——
-因为一旦开了 fs 插件就要配作用域（scope），而编辑器本来就要读写用户任意选中的文件，不如自己写两条命令，权限面更小。
+**同步分两条路。** 账号同步走 GitHub / Gitee 的 HTTP API，用本地、远端、快照三方比对，不需要 git；git 模式直接调系统 git，保留 SSH 密钥、凭据助手和真正的合并能力。两条路的冲突策略都偏保守：不确定时停下来，让人决定。
 
-## 还没做
+**权限面尽量小。** `src-tauri/capabilities/default.json` 只开四项：`core:default`、`core:window:allow-set-title`、`core:window:allow-destroy`、`dialog:default`。文件读写走自建的 Rust 命令，没有开放 `fs` 插件；删除走系统废纸篓；`open_url` 只放行 `http` / `https` / `mailto`；图片以 data URL 渲染，省掉 asset 协议和路径作用域。
 
-1. 拖 `.md` 文件进窗口打开（Tauri 需要监听 `drag-drop` 事件，不是 HTML5 那套）
-2. 数学公式 / Mermaid
-3. 多标签、大纲（文件夹树已经做了）
-4. 移动端要专门处理软键盘顶起、安全区域、手势滚动
-5. 最近打开列表（会话恢复已经做了）
+**平台细节。** Windows 起 git 等子进程时加 `CREATE_NO_WINDOW`，避免黑框连闪；macOS 保留原生菜单但设为自动隐藏，因为剪贴板快捷键要靠菜单 selector；目录扫描和全局搜索放在后台线程，几万个文件也不会卡住界面。
 
-> 表格的限制：必须是带前导 `|` 的标准写法；单元格里只解析行内代码 / 加粗 / 删除线 / 链接，
-> 不支持单元格内换行和嵌套表格（真要这些就得上 ProseMirror 那种文档模型了）。
+## 已知限制
 
----
+- 数学公式（KaTeX）和 Mermaid 还没做。
+- 代码块只有等宽排版和底色，没有语法高亮。
+- 没有大纲 / 目录视图。
+- 不能把 `.md` 文件直接拖进窗口打开（图片可以拖入）。
+- 没有导出 PDF / HTML / 图片。
+- 表格只支持标准 `|` 写法，单元格不支持换行和嵌套表格。
+- 没有自动保存到磁盘；草稿只存在 localStorage。
+- 文件树最多 6 层，跨文件搜索最多索引 4000 个文件。
+- iOS / Android 还没有在真机上完整验证。
 
-## 和 Swift 原生版的关系
+## 参与
 
-`../墨笺.app` 是 macOS 原生版（47 MB 常驻内存），它的价值是**验证了渲染规则和排版参数**：
+- 发现 bug 或有建议，欢迎开 issue，附上系统、版本和复现步骤。
+- 较大的改动先开 issue 对齐方向，再提 PR。
+- 改 Rust 侧后建议跑一遍：
 
-- 10 条正则规则原样搬到 `markdown.js`
-- 配色（纸感 + 朱红）搬到 CSS 变量
-- 排版参数（正文 16px、行距 5、代码块圆角 6、内边距 9）搬到 CSS
+  ```bash
+  cd src-tauri
+  cargo test --lib
+  ```
 
-代码不能复用，但设计决策可以。两个版本可以并行维护，也可以等跨平台版稳定后放弃原生版。
+- 改前端后至少跑一次 `npm run build`。
+
+## 致谢
+
+墨笺构建在 [Tauri](https://tauri.app/)、[CodeMirror](https://codemirror.net/)、[Vite](https://vite.dev/) 等开源项目之上。
