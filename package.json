@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "墨笺 - 跨平台 Markdown 编辑器（Tauri 2 + CodeMirror 6）",
+  "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

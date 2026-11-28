@@ -3,6 +3,7 @@ name = "mojian"
 version = "0.1.0"
 description = "墨笺 - 轻量跨平台 Markdown 编辑器"
 authors = ["mojian"]
+license = "MIT"
 edition = "2021"
 rust-version = "1.77"
 

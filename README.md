@@ -3,6 +3,7 @@
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563)
 ![tauri](https://img.shields.io/badge/Tauri-2-24C8DB)
 ![codemirror](https://img.shields.io/badge/CodeMirror-6-D97757)
+![license](https://img.shields.io/badge/license-MIT-2EA44F)
 
 墨笺是一个轻量的跨平台 Markdown 编辑器。它把 Markdown 当纸来写：标题、列表、表格、图片在正文里直接排版好，语法标记默认隐藏；需要看原文时，一键切回源码。
 
@@ -275,3 +276,9 @@ npm run android
 ## 致谢
 
 墨笺构建在 [Tauri](https://tauri.app/)、[CodeMirror](https://codemirror.net/)、[Vite](https://vite.dev/) 等开源项目之上。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 窗枝猫
+
+简单说：可以自由使用、修改、分发，包括商业用途，保留版权声明即可，软件不提供任何担保。
