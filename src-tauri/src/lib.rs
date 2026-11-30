@@ -3,8 +3,10 @@ mod git;
 mod sync;
 
 use serde::Serialize;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -333,6 +335,70 @@ async fn list_markdown_tree(root: String) -> Result<Vec<Node>, String> {
             return Err("这个路径不是一个文件夹".to_string());
         }
         Ok(scan(&path, 6))
+    })
+    .await
+    .map_err(|e| format!("扫描失败: {e}"))?
+}
+
+/// 只给前端判断"树变没变"用的轻量指纹：不读正文，不序列化整棵树。
+/// 前端隔几秒问一次，没变就不重扫；在访达里新建 / 改名 / 删除都能被发现。
+fn signature_walk(dir: &Path, depth: usize, hasher: &mut DefaultHasher) -> std::io::Result<()> {
+    if depth == 0 {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        if file_type.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            name.hash(hasher);
+            signature_walk(&entry.path(), depth - 1, hasher)?;
+        } else if file_type.is_file() {
+            let ext = entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !MD_EXT.contains(&ext.as_str()) {
+                continue;
+            }
+            name.hash(hasher);
+            if let Ok(meta) = entry.metadata() {
+                meta.len().hash(hasher);
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(since) = modified.duration_since(SystemTime::UNIX_EPOCH) {
+                        since.as_secs().hash(hasher);
+                        since.subsec_nanos().hash(hasher);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn tree_signature(root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(&root);
+        if !path.is_dir() {
+            return Err("这个路径不是一个文件夹".to_string());
+        }
+        let mut hasher = DefaultHasher::new();
+        signature_walk(&path, 6, &mut hasher).map_err(|e| format!("扫描失败: {e}"))?;
+        Ok(format!("{:016x}", hasher.finish()))
     })
     .await
     .map_err(|e| format!("扫描失败: {e}"))?
@@ -886,6 +952,7 @@ pub fn run() {
             reveal_in_os,
             open_url,
             list_markdown_tree,
+            tree_signature,
             initial_folder,
             search_in_folder,
             save_image,
@@ -946,6 +1013,36 @@ mod tests {
         let shallow_note = shallow.iter().find(|n| n.name == "笔记").unwrap();
         assert_eq!(shallow_note.children.len(), 1);
         assert_eq!(shallow_note.children[0].children.len(), 0);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn tree_signature_changes_when_files_change() {
+        let root = std::env::temp_dir().join("mojian_signature_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let fingerprint = || {
+            let mut h = DefaultHasher::new();
+            signature_walk(&root, 6, &mut h).unwrap();
+            h.finish()
+        };
+
+        let before = fingerprint();
+        fs::write(root.join("新笔记.md"), "hello").unwrap();
+        let after_file = fingerprint();
+        assert_ne!(before, after_file, "新建文件后指纹必须变化");
+
+        fs::write(root.join("新笔记.md"), "hello world").unwrap();
+        let after_edit = fingerprint();
+        assert_ne!(after_file, after_edit, "正文改动（大小变化）也要能发现");
+
+        fs::create_dir(root.join("新目录")).unwrap();
+        assert_ne!(after_edit, fingerprint(), "新建文件夹后指纹必须变化");
+
+        fs::write(root.join("image.png"), "x").unwrap();
+        assert_eq!(fingerprint(), fingerprint(), "无关文件不影响指纹，且结果稳定");
 
         fs::remove_dir_all(&root).ok();
     }

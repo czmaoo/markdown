@@ -49,6 +49,9 @@ let sidebar = null
 let gitPanel = null
 let workspaceMenu = null
 let currentTree = []
+// 目录指纹：只在变的时候才重扫整棵树，避免每两秒传一次完整文件列表
+let treeSignature = null
+let treeSyncing = false
 const fileCache = new Map()
 
 // 工作区：一个文件夹一套笔记 + 一个 git 仓库 + 一份标签页会话
@@ -715,6 +718,7 @@ function applyFolder(root, nodes) {
   // 排序只在这里做一次，firstFile / 侧边栏 / 浏览器兜底搜索看到的是同一个顺序
   currentTree = sortTree(nodes || [])
   fileCache.clear()
+  treeSignature = null
   sidebar?.setTree(root, currentTree)
   // 主动打开文件夹时总是把面板亮出来，别让人以为没打开
   setSidebarVisible(true)
@@ -781,6 +785,7 @@ async function switchWorkspace(path, { openFirst = true } = {}) {
   // 3. 关掉工作区
   if (!path) {
     currentTree = []
+    treeSignature = null
     fileCache.clear()
     sidebar?.close()
     replaceAllTabs([{ text: WELCOME, name: "未命名.md", path: null, dirty: false }], 0)
@@ -925,11 +930,32 @@ async function openFromTree(node) {
 /** 重新扫描当前文件夹，保留折叠状态 */
 async function refreshTree() {
   const root = sidebar?.root
-  if (!isTauri || !root) return
+  if (!isTauri || !root || sidebar.hasPending()) return
   const nodes = await invoke("list_markdown_tree", { root })
   currentTree = nodes
   sidebar.updateTree(nodes)
+  treeSignature = await invoke("tree_signature", { root }).catch(() => null)
   gitPanel?.touch()
+}
+
+/**
+ * 外部（访达 / 资源管理器 / git 拉取）改动了文件后同步文件树。
+ * 先问一个很便宜的目录指纹，只有变了才真正重扫；正在行内输入名字时跳过，
+ * 免得把用户打到一半的字冲掉。
+ */
+async function syncTreeIfChanged() {
+  const root = sidebar?.root
+  if (!isTauri || !root || treeSyncing || sidebar.hasPending()) return
+  treeSyncing = true
+  try {
+    const signature = await invoke("tree_signature", { root })
+    if (signature === treeSignature) return
+    await refreshTree()
+  } catch {
+    /* 检测失败静默跳过，别为此弹窗打扰 */
+  } finally {
+    treeSyncing = false
+  }
 }
 
 async function createEntry({ dir, kind, name }) {
@@ -1451,6 +1477,7 @@ sidebar = createSidebar({
   onRename: renameEntry,
   onDelete: deleteEntry,
   onReveal: revealEntry,
+  onRefresh: refreshTree,
   native: isTauri,
   onVisibilityChange: () => syncSidebarButton(),
   // 标题就是工作区入口，点一下换一个区
@@ -1464,6 +1491,19 @@ sidebar = createSidebar({
     switchWorkspace(null)
   }
 })
+
+// 外部改动感知：切回窗口立刻查一次，窗口一直开着时低频轮询。
+// 指纹命令本身很轻，而且只在真的变化时才会重扫并重建树。
+if (isTauri) {
+  window.addEventListener("focus", () => syncTreeIfChanged())
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) syncTreeIfChanged()
+  })
+  window.setInterval(() => {
+    if (document.hidden || !document.hasFocus()) return
+    syncTreeIfChanged()
+  }, 2500)
+}
 
 // 同步面板：状态栏右下角那个按钮
 gitPanel = createGitPanel({

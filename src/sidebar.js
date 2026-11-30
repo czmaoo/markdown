@@ -68,6 +68,15 @@ const ICON_COLLAPSE = `<svg viewBox="0 0 16 16" aria-hidden="true">
   <path d="M13.4 9.4h-4v4" /><path d="M2.6 9.4h4v4" />
 </svg>`
 
+const ICON_PLUS = `<svg viewBox="0 0 16 16" aria-hidden="true">
+  <path d="M8 3.2v9.6M3.2 8h9.6" />
+</svg>`
+
+const ICON_REFRESH = `<svg viewBox="0 0 16 16" aria-hidden="true">
+  <path d="M13 7.2A5 5 0 1 0 12.6 10" />
+  <path d="M13 3.4v3.9H9.1" />
+</svg>`
+
 export function createSidebar({
   mount,
   onOpen,
@@ -77,6 +86,7 @@ export function createSidebar({
   onRename,
   onDelete,
   onReveal,
+  onRefresh,
   onVisibilityChange,
   native = true
 }) {
@@ -327,7 +337,9 @@ export function createSidebar({
       }
       event.stopPropagation()
     })
-    input.addEventListener("blur", () => finish(false))
+    // 输入法状态下第一次回车往往只是确认候选词，没走到上面的 Enter 分支。
+    // 失焦时直接提交，点别处也能建成，别让用户输入完却"什么都没发生"。
+    input.addEventListener("blur", () => finish(true))
 
     wrap.append(caret, input)
     return wrap
@@ -506,6 +518,35 @@ export function createSidebar({
     // 一个文件夹都没有时，展开/折叠全部没有意义，直接置灰
     const dirs = hasDir()
 
+    // 新建不用非得右键：触屏、触控板或单纯没找到入口时，这里点一下就行
+    const add = document.createElement("button")
+    add.type = "button"
+    add.className = "sb-icon"
+    add.innerHTML = ICON_PLUS
+    add.title = "新建文件 / 文件夹"
+    add.setAttribute("aria-label", "新建文件 / 文件夹")
+    add.addEventListener("click", () => {
+      const box = add.getBoundingClientRect()
+      openMenu(box.left, box.bottom + 4, { dir: state.root, path: null, isDir: true, name: "" })
+    })
+
+    // 在访达里改完文件可以点这里立刻同步，不用切窗口等焦点
+    const refresh = document.createElement("button")
+    refresh.type = "button"
+    refresh.className = "sb-icon"
+    refresh.innerHTML = ICON_REFRESH
+    refresh.title = "刷新文件树"
+    refresh.setAttribute("aria-label", "刷新文件树")
+    refresh.addEventListener("click", async () => {
+      if (refresh.disabled) return
+      refresh.disabled = true
+      try {
+        await onRefresh?.()
+      } finally {
+        refresh.disabled = false
+      }
+    })
+
     const expand = document.createElement("button")
     expand.type = "button"
     expand.className = "sb-icon"
@@ -532,7 +573,7 @@ export function createSidebar({
     close.setAttribute("aria-label", "收起文件夹")
     close.addEventListener("click", () => onClose?.())
 
-    tools.append(expand, collapse, close)
+    tools.append(add, refresh, expand, collapse, close)
     header.append(title, tools)
     return header
   }
@@ -649,6 +690,10 @@ export function createSidebar({
     },
     get root() {
       return state.root
+    },
+    /** 正在行内输入名字：这时重扫会把输入框换掉，先别刷 */
+    hasPending() {
+      return !!state.pending
     }
   }
 }
